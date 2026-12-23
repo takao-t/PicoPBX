@@ -11,6 +11,7 @@ import select
 import gc
 import struct
 import math
+import machine
 
 VERSION = "1.5.3"
 START_TIME = time.time()
@@ -3493,6 +3494,13 @@ def set_smps_pwm_mode():
 # 起動
 print("[PBX] starting...")
 
+_rc = machine.reset_cause()
+_rc_name = {
+    machine.PWRON_RESET: "PWRON_RESET (電源投入/瞬断)",
+    machine.WDT_RESET:   "WDT_RESET (ウォッチドッグ)",
+}.get(_rc, f"UNKNOWN({_rc})")
+print(f"[PBX] Reset cause: {_rc_name}")
+
 # --- メインセットアップ ---
 ext_config = load_config()
 vext_config = load_virtual_config()
@@ -3652,3 +3660,15 @@ except KeyboardInterrupt:
     if web_ui:
         web_ui.shutdown()
     audio_worker.shutdown()
+except Exception as e:
+    print("[PBX] FATAL EXCEPTION:")
+    sys.print_exception(e)
+    try:
+        # 音声を止めてから安全にログ保存（Core 1 の Flash 競合回避）
+        audio_worker.shutdown()
+        with open("crash.log", "w") as f:
+            sys.print_exception(e, f)
+    except Exception:
+        pass
+    time.sleep_ms(500)
+    reset()

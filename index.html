@@ -314,6 +314,26 @@
     </div>
   </section>
 
+  <section class="card">
+    <h2>
+      <span class="flex-row">
+        <span>ログファイル管理 (.log)</span>
+        <span class="badge st-IDLE" id="logCountBadge">0件</span>
+      </span>
+      <button class="btn-sub btn-sm" onclick="fetchLogs(true)">一覧更新</button>
+    </h2>
+    <div class="item-list" id="logFileList">
+      <div class="empty-msg">読み込み中...</div>
+    </div>
+    <div class="sub-section" id="logViewerWrap" style="display:none;">
+      <div class="flex-row" style="justify-content:space-between; margin-bottom:8px;">
+        <strong id="logViewerTitle">-</strong>
+        <button class="btn-sub btn-sm" onclick="closeLogViewer()">閉じる</button>
+      </div>
+      <pre class="term-box" id="logViewerBody"></pre>
+    </div>
+  </section>
+
   <section class="card" id="webConSection" style="display:none;">
     <h2>
       <span class="flex-row">
@@ -380,6 +400,7 @@ let termSaved = "";
 const lineCache = {};
 let vextCache = {};
 let wavNamesCache = [];
+let logNamesCache = [];
 const aclState = { stream: [], mgmt: [] };
 
 const ACL_CFG = {
@@ -1073,6 +1094,89 @@ async function deleteWav(name, force = false) {
   }
 }
 
+// --- ログファイル管理 ---
+function renderLogFiles(data) {
+  const files = Array.isArray(data.files) ? data.files : [];
+  logNamesCache = files.map(f => f.name);
+
+  const badge = $("logCountBadge");
+  badge.textContent = files.length + "件";
+  const hasCrash = files.some(f => f.name.toLowerCase() === "crash.log");
+  badge.className = "badge " + (hasCrash ? "st-BUSY" : files.length > 0 ? "st-CALLING" : "st-IDLE");
+
+  const box = $("logFileList");
+  if (!files.length) {
+    box.innerHTML = `<div class="empty-msg">ログファイルはありません。</div>`;
+    return;
+  }
+  box.innerHTML = files.map((f, idx) => {
+    const dlUrl = `/api/logs/download?name=${encodeURIComponent(f.name)}`;
+    const crashTag = f.name.toLowerCase() === "crash.log"
+      ? `<span class="badge st-BUSY">CRASH</span>` : "";
+    return `<div class="list-item">
+      <div>
+        <div><strong>${esc(f.name)}</strong> ${crashTag}</div>
+        <div class="item-meta"><span>${fmtSize(f.size)}</span></div>
+      </div>
+      <div class="btn-group">
+        <button class="btn-sub btn-sm" onclick="viewLogByIdx(${idx})">表示</button>
+        <a class="btn-link btn-sub btn-sm" href="${dlUrl}" download="${esc(f.name)}">DL</a>
+        <button class="btn-danger btn-sm" onclick="deleteLogByIdx(${idx})">削除</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function fetchLogs(manual = false) {
+  try {
+    const { res, data } = await apiJson("/api/logs/list");
+    if (!res.ok || !data || !data.ok) return;
+    renderLogFiles(data);
+    if (manual) showToast("ログファイル一覧を更新しました", true);
+  } catch (e) {
+    if (manual) showToast("ログ一覧の取得に失敗: " + e.message, false);
+  }
+}
+
+async function viewLogByIdx(idx) {
+  const name = logNamesCache[idx];
+  if (!name) return;
+  try {
+    const res = await fetch(`/api/logs/view?name=${encodeURIComponent(name)}`, { cache: "no-store" });
+    if (!res.ok) {
+      showToast(`ログ読み込み失敗 (HTTP ${res.status})`, false);
+      return;
+    }
+    const text = await res.text();
+    $("logViewerTitle").textContent = name;
+    $("logViewerBody").textContent = text || "(空のファイル)";
+    $("logViewerWrap").style.display = "block";
+  } catch (e) {
+    showToast("ログ読み込みエラー: " + e.message, false);
+  }
+}
+
+function closeLogViewer() {
+  $("logViewerWrap").style.display = "none";
+  $("logViewerBody").textContent = "";
+}
+
+async function deleteLogByIdx(idx) {
+  const name = logNamesCache[idx];
+  if (!name) return;
+  if (!confirm(`ログファイル '${name}' を削除しますか？`)) return;
+  try {
+    const r = await apiPost("/api/logs/delete", { name });
+    showToast(r.msg, r.ok);
+    if (r.ok) {
+      if ($("logViewerTitle").textContent === name) closeLogViewer();
+      await fetchLogs();
+    }
+  } catch (e) {
+    showToast("削除エラー: " + e.message, false);
+  }
+}
+
 // --- 再起動・再接続 ---
 function beginRebootWait() {
   rebooting = true;
@@ -1135,6 +1239,7 @@ async function fetchStatus(manual = false) {
     }
     if (manual) {
       await fetchWavs();
+      await fetchLogs();
       showToast("ステータスを更新しました", true);
     }
   } catch (_) {}
@@ -1312,6 +1417,7 @@ async function disableWebConsole() {
 async function refreshAll() {
   await fetchStatus(false);
   await fetchWavs(false);
+  await fetchLogs(false);
   await fetchStreams(false);
   await fetchMgmt(false);
 }

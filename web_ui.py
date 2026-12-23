@@ -958,17 +958,13 @@ def _parse_query_param(raw_path, key):
             return _url_decode(part[eq + 1:])
     return ""
 
-
-def _validate_wav_name(name):
-    """
-    .wavファイル名として安全か検証する。
-    パストラバーサルや .py / .html / .json 等の操作を完全に防止。
-    """
+def _validate_safe_name(name, ext):
+    """指定拡張子の安全なファイル名か検証する（パストラバーサル等を防止）"""
     if not name or len(name) > 64:
         return False
     if name[0] == "." or ".." in name or "/" in name or "\\" in name:
         return False
-    if not name.lower().endswith(".wav"):
+    if not name.lower().endswith(ext):
         return False
     for ch in name:
         c = ord(ch)
@@ -977,6 +973,24 @@ def _validate_wav_name(name):
             return False
     return True
 
+def _validate_wav_name(name):
+    return _validate_safe_name(name, ".wav")
+
+def _validate_log_name(name):
+    return _validate_safe_name(name, ".log")
+
+def _list_files_by_ext(ext):
+    """ルートディレクトリ内の指定拡張子ファイルをソート済みリストで返す"""
+    try:
+        return sorted(f for f in os.listdir() if f.lower().endswith(ext))
+    except OSError:
+        return []
+
+def _list_wav_files():
+    return _list_files_by_ext(".wav")
+
+def _list_log_files():
+    return _list_files_by_ext(".log")
 
 def _get_storage_bytes():
     """ストレージの空き容量・総容量をバイト単位で返す"""
@@ -987,14 +1001,6 @@ def _get_storage_bytes():
     if free < 0:
         free = 0
     return free, total
-
-
-def _list_wav_files():
-    """ルートディレクトリ内の .wav ファイル名をソート済みリストで返す"""
-    try:
-        return sorted(f for f in os.listdir() if f.lower().endswith(".wav"))
-    except OSError:
-        return []
 
 
 class _ClientConn:
@@ -1932,7 +1938,7 @@ class WebUI:
     def _queue_result(self, client, ok, msg, fail_status="200 OK"):
         self._queue_json(client, {"ok": ok, "msg": msg}, status="200 OK" if ok else fail_status)
 
-    def _queue_file(self, client, filename, content_type, extra_headers=""):
+    def _queue_file(self, client, filename, content_type, extra_headers="", no_cache=False):
         try:
             fsize = os.stat(filename)[6]
             f = open(filename, "rb")
@@ -1940,7 +1946,7 @@ class WebUI:
             self._queue_response(client, "404 Not Found", "text/plain; charset=utf-8", f"{filename} not found".encode("utf-8"))
             return
 
-        self._prepare_send(client, "200 OK", content_type, fsize, no_cache=False, extra_headers=extra_headers)
+        self._prepare_send(client, "200 OK", content_type, fsize, no_cache=no_cache, extra_headers=extra_headers)
         client.tx_body = b""
         client.tx_file = f
         client.tx_chunk = bytearray(_CHUNK_SIZE)
@@ -2063,6 +2069,34 @@ class WebUI:
             self._queue_file(client, fname, "audio/wav", extra_headers=extra)
             return True
 
+        if path == "/api/logs/list":
+            files = []
+            for fname in _list_log_files():
+                try:
+                    fsize = os.stat(fname)[6]
+                except OSError:
+                    fsize = 0
+                files.append({"name": fname, "size": fsize})
+            self._queue_json(client, {"ok": True, "files": files})
+            return True
+
+        if path == "/api/logs/view":
+            fname = _parse_query_param(raw_path, "name").strip()
+            if not _validate_log_name(fname):
+                self._queue_err(client, "Invalid log filename.")
+                return True
+            self._queue_file(client, fname, "text/plain; charset=utf-8", no_cache=True)
+            return True
+
+        if path == "/api/logs/download":
+            fname = _parse_query_param(raw_path, "name").strip()
+            if not _validate_log_name(fname):
+                self._queue_err(client, "Invalid log filename.")
+                return True
+            extra = f'Content-Disposition: attachment; filename="{fname}"\r\n'
+            self._queue_file(client, fname, "text/plain; charset=utf-8", extra_headers=extra, no_cache=True)
+            return True
+
         if path == "/api/console/log":
             if not self._require_web_console(client):
                 return True
@@ -2163,6 +2197,23 @@ class WebUI:
         _log(f"[WEB] {msg}")
         self._queue_json(client, {"ok": True, "msg": msg})
 
+    def _api_log_delete(self, client, data):
+        if self._is_flash_busy():
+            self._queue_err(client, "PBX is busy. Try again when idle.", "409 Conflict")
+            return
+        fname = str(data.get("name", "")).strip()
+        if not _validate_log_name(fname):
+            self._queue_err(client, "Invalid log filename.")
+            return
+        try:
+            os.remove(fname)
+        except OSError as e:
+            self._queue_err(client, f"Delete failed: {e}", "404 Not Found")
+            return
+        msg = f"Deleted '{fname}'."
+        _log(f"[WEB] {msg}")
+        self._queue_json(client, {"ok": True, "msg": msg})
+
     def _dispatch_post(self, client, path, data):
         if path in ("/api/line/ext", "/api/line/hotline", "/api/line/tcid"):
             self._api_line_post(client, path, data)
@@ -2174,6 +2225,10 @@ class WebUI:
 
         if path == "/api/wavs/delete":
             self._api_wav_delete(client, data)
+            return True
+
+        if path == "/api/logs/delete":
+            self._api_log_delete(client, data)
             return True
 
         if path == "/api/stream/acl":
