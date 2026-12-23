@@ -88,6 +88,12 @@ _AUDIO_GAIN_KEYS = (
     "audio_gain_l3",
     "audio_gain_l4",
 )
+_LEGACY_DTMF_TWIST_KEY = "dtmf_twist_ratio"
+_DTMF_TWIST_KEYS = (
+    "dtmf_twist_ratio_l1",
+    "dtmf_twist_ratio_l2",
+    "dtmf_twist_ratio_l3",
+)
 
 # チューニング定義の単一ソース: (key, type, min, max, default, description)
 _TUNING_DEFS = (
@@ -107,7 +113,9 @@ _TUNING_DEFS = (
     ("audio_gain_l4",       "float", 0.1, 2.0,    1.0,  "Line 4 PWM audio gain (x)"),
     ("dtmf_min_power",      "int",   500, 100000, 6000, "DTMF min Goertzel power"),
     ("dtmf_peak_ratio",     "int",   2,   30,     6,    "DTMF 1st/2nd peak power ratio"),
-    ("dtmf_twist_ratio",    "int",   2,   30,     6,    "DTMF high/low twist ratio"),
+    ("dtmf_twist_ratio_l1", "int",   2,   30,     6,    "Line 1 DTMF high/low twist ratio"),
+    ("dtmf_twist_ratio_l2", "int",   2,   30,     6,    "Line 2 DTMF high/low twist ratio"),
+    ("dtmf_twist_ratio_l3", "int",   2,   30,     6,    "Line 3 DTMF high/low twist ratio"),
     ("dtmf_hit_frames",     "int",   1,   8,      2,    "DTMF hit frames (x16ms)"),
     ("dtmf_release_frames", "int",   1,   8,      2,    "DTMF release frames (x16ms)"),
     ("duplex_preroll_ms",   "int",   64,  512,    128,  "DUPLEX RX preroll (ms)"),
@@ -1597,10 +1605,10 @@ class AudioWorker:
             self._rebuild_pcm_lut(ch)
 
         # DTMF デコーダパラメータ反映
-        for dec in self._dtmf_decoders:
+        for ch, dec in enumerate(self._dtmf_decoders):
             dec.min_power = int(cfg["dtmf_min_power"])
             dec.peak_ratio = int(cfg["dtmf_peak_ratio"])
-            dec.twist_ratio = int(cfg["dtmf_twist_ratio"])
+            dec.twist_ratio = int(cfg[_DTMF_TWIST_KEYS[ch]])
             dec.hit_frames = int(cfg["dtmf_hit_frames"])
             dec.release_frames = int(cfg["dtmf_release_frames"])
 
@@ -2478,6 +2486,13 @@ class PBX:
             self.apply_tuning()
             return True, f"Tuning 'dial_tone_amp_l1..l4' set to {val} (applied, in memory)"
 
+        # 旧キー 'dtmf_twist_ratio' 指定時は 3 回線へ一括適用（操作互換エイリアス）
+        if k == _LEGACY_DTMF_TWIST_KEY:
+            for tk in _DTMF_TWIST_KEYS:
+                self.tuning[tk] = val
+            self.apply_tuning()
+            return True, f"Tuning 'dtmf_twist_ratio_l1..l3' set to {val} (applied, in memory)"
+
         old = self.tuning.get(k)
         self.tuning[k] = val
         self.apply_tuning()
@@ -3353,8 +3368,13 @@ def load_virtual_config(filename=VIRTUAL_CONFIG_FILE):
     return normalized
 
 def _parse_tuning_value(key, raw_val):
-    """チューニング値の型・範囲検証を行う。旧キー 'dial_tone_amp' も検証可能。不正時は ValueError"""
-    spec_key = _DIAL_TONE_KEYS[0] if key == _LEGACY_DIAL_TONE_KEY else key
+    """チューニング値の型・範囲検証を行う。旧キー ('dial_tone_amp', 'dtmf_twist_ratio') も検証可能。不正時は ValueError"""
+    if key == _LEGACY_DIAL_TONE_KEY:
+        spec_key = _DIAL_TONE_KEYS[0]
+    elif key == _LEGACY_DTMF_TWIST_KEY:
+        spec_key = _DTMF_TWIST_KEYS[0]
+    else:
+        spec_key = key
     spec = _TUNING_SPECS.get(spec_key)
     if spec is None:
         raise ValueError(f"Unknown tuning key: '{key}'")
@@ -3374,23 +3394,30 @@ def _build_tuning_save_data(cfg):
     """
     tuning.json 保存用の辞書を生成する。
     正規キー (_TUNING_ORDER) に加え、旧バージョン FW へのロールバック互換用として
-    'dial_tone_amp' (4回線の平均値) を併記する。
+    'dial_tone_amp' (4回線の平均値) および 'dtmf_twist_ratio' (3回線の平均値) を併記する。
     """
     data = {}
     for k in _TUNING_ORDER:
         data[k] = cfg.get(k, DEFAULT_TUNING[k])
+
     total_amp = 0
     for k in _DIAL_TONE_KEYS:
         total_amp += int(data[k])
     data[_LEGACY_DIAL_TONE_KEY] = (total_amp + (len(_DIAL_TONE_KEYS) // 2)) // len(_DIAL_TONE_KEYS)
+
+    total_twist = 0
+    for k in _DTMF_TWIST_KEYS:
+        total_twist += int(data[k])
+    data[_LEGACY_DTMF_TWIST_KEY] = (total_twist + (len(_DTMF_TWIST_KEYS) // 2)) // len(_DTMF_TWIST_KEYS)
+
     return data
 
 def load_tuning(filename=TUNING_FILE):
     """
     tuning.json を読み込む。
     - 存在しない / 破損時はデフォルト値でファイルを作成する。
-    - 旧キー 'dial_tone_amp' のみ存在する場合は dial_tone_amp_l1..l4 へ自動引き継ぎする。
-    - 新キーと旧キーが両方存在する場合は新キー (dial_tone_amp_l1..l4) を優先する。
+    - 旧キー ('dial_tone_amp', 'dtmf_twist_ratio') のみ存在する場合は各回線キーへ自動引き継ぎする。
+    - 新キーと旧キーが両方存在する場合は新キーを優先する。
     """
     _remove_quiet(_LEGACY_TUNING_TMP)
     default_cfg = DEFAULT_TUNING.copy()
@@ -3398,7 +3425,7 @@ def load_tuning(filename=TUNING_FILE):
     if raw_cfg is None:
         return default_cfg
 
-    # 旧キー 'dial_tone_amp' があればフォールバック値として検証・保持
+    # 旧キーがあればフォールバック値として検証・保持
     legacy_amp = None
     if _LEGACY_DIAL_TONE_KEY in raw_cfg:
         try:
@@ -3406,8 +3433,16 @@ def load_tuning(filename=TUNING_FILE):
         except ValueError as e:
             print(f"[CONFIG] WARN: {filename} {e} Ignoring legacy key.")
 
+    legacy_twist = None
+    if _LEGACY_DTMF_TWIST_KEY in raw_cfg:
+        try:
+            legacy_twist = _parse_tuning_value(_LEGACY_DTMF_TWIST_KEY, raw_cfg[_LEGACY_DTMF_TWIST_KEY])
+        except ValueError as e:
+            print(f"[CONFIG] WARN: {filename} {e} Ignoring legacy key.")
+
     normalized = {}
-    migrated = []
+    migrated_amp = []
+    migrated_twist = []
     for k in _TUNING_ORDER:
         if k in raw_cfg:
             try:
@@ -3418,12 +3453,17 @@ def load_tuning(filename=TUNING_FILE):
 
         if k in _DIAL_TONE_KEYS and legacy_amp is not None:
             normalized[k] = legacy_amp
-            migrated.append(k)
+            migrated_amp.append(k)
+        elif k in _DTMF_TWIST_KEYS and legacy_twist is not None:
+            normalized[k] = legacy_twist
+            migrated_twist.append(k)
         else:
             normalized[k] = DEFAULT_TUNING[k]
 
-    if migrated:
-        print(f"[CONFIG] Migrated legacy '{_LEGACY_DIAL_TONE_KEY}'={legacy_amp} -> {', '.join(migrated)}")
+    if migrated_amp:
+        print(f"[CONFIG] Migrated legacy '{_LEGACY_DIAL_TONE_KEY}'={legacy_amp} -> {', '.join(migrated_amp)}")
+    if migrated_twist:
+        print(f"[CONFIG] Migrated legacy '{_LEGACY_DTMF_TWIST_KEY}'={legacy_twist} -> {', '.join(migrated_twist)}")
 
     return normalized
 
