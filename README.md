@@ -1,7 +1,7 @@
 
 # 4回線ミニPBX(pico Mini PBX)
 
-![Sample Photo](pico_pbx.JPG)
+![Sample Photo](pico_pbx.jpg)
 
 
 ## これは何？
@@ -122,7 +122,7 @@ SLICモジュールは突然ぶっ壊れることもあるのでソケット式�
 
 # ケース
 
-![Sample Photo](pico_pbx-case.JPG)
+![Sample Photo](pico_pbx-case.jpg)
 
 プレート式のケースをやっつけで用意してあります。STLファイルをルートにZIPで置いてあります。色々とガバいので適当に利用してください。M3x30の5本で固定します。アクリル板で同じようなプレート挟み式にした方がかっこいいです。アクリルプレート用スペーサの3Dデータも入れておきました。
 
