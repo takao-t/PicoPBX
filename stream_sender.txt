@@ -1,0 +1,1 @@
+ffmpeg -re -stream_loop -1 -i locomoto.m4a -af volume=2.0,highpass=f=300,lowpass=f=3400,acompressor=threshold=-18dB:ratio=3:makeup=4dB,alimiter=limit=0.95 -f u8 -acodec pcm_u8 -ar 8000 -ac 1 udp://192.168.254.14:5000?pkt_size=512

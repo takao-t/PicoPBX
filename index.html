@@ -1,0 +1,1327 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pico PBX 管理画面</title>
+<style>
+  :root {
+    --bg: #f1f5f9; --card: #ffffff; --text: #1e293b; --muted: #64748b;
+    --border: #e2e8f0; --primary: #2563eb; --primary-h: #1d4ed8;
+    --ok: #16a34a; --warn: #d97706; --err: #dc2626; --purple: #7c3aed;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 12px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.5;
+  }
+  .wrap { max-width: 960px; margin: 0 auto; }
+  header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 8px; margin-bottom: 12px;
+  }
+  h1 { margin: 0; font-size: 1.3rem; }
+  h2 { margin: 0 0 10px; font-size: 1.05rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px; margin-bottom: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.04);
+  }
+  .flex-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .btn-group { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .empty-msg { color: var(--muted); font-size: 0.85rem; }
+  .err-txt { color: var(--err); font-weight: 600; }
+
+  .sys-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+  .sys-item { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .sys-label { font-size: 0.75rem; color: var(--muted); }
+  .sys-val { font-weight: 700; font-size: 0.95rem; }
+
+  .lines-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+  .line-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: #fff; }
+  .line-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .line-title { font-weight: 700; font-size: 1rem; }
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 999px;
+    font-size: 0.75rem; font-weight: 700; color: #fff; background: var(--muted);
+  }
+  .st-IDLE { background: #64748b; }
+  .st-DIAL_TONE, .st-DIALING { background: #2563eb; }
+  .st-CALLING, .st-RINGING { background: #d97706; }
+  .st-CONNECTED { background: #16a34a; }
+  .st-BUSY { background: #dc2626; }
+  .st-TCID, .st-PLAYING { background: #7c3aed; }
+
+  .line-meta { font-size: 0.85rem; color: var(--muted); margin-bottom: 8px; min-height: 2.4em; }
+  .line-meta strong { color: var(--text); }
+  .edit-box { border-top: 1px dashed var(--border); padding-top: 10px; margin-top: 8px; display: none; }
+  .edit-box.open { display: block; }
+
+  .form-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-bottom: 8px; }
+  .field { flex: 1 1 110px; display: flex; flex-direction: column; gap: 3px; }
+  .field label { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+  input, select {
+    width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px;
+    font-size: 16px; background: #fff; color: var(--text);
+  }
+  input[type="file"] { padding: 6px 8px; font-size: 0.9rem; }
+  button, a.btn-link {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 8px 14px; min-height: 40px; border: none; border-radius: 6px;
+    font-size: 0.9rem; font-weight: 600; cursor: pointer; text-decoration: none;
+    background: var(--primary); color: #fff;
+  }
+  button:hover, a.btn-link:hover { background: var(--primary-h); }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn-sub, a.btn-sub { background: #e2e8f0; color: var(--text); }
+  .btn-sub:hover, a.btn-sub:hover { background: #cbd5e1; }
+  .btn-save { background: var(--ok); }
+  .btn-save:hover { background: #15803d; }
+  .btn-danger { background: var(--err); }
+  .btn-danger:hover { background: #b91c1c; }
+  .btn-sm, a.btn-sm { padding: 5px 10px; min-height: 34px; font-size: 0.82rem; }
+  .dirty-pulse { outline: 2px solid var(--warn); outline-offset: 2px; }
+
+  .item-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+  .list-item {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc;
+  }
+  .item-meta { font-size: 0.82rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .sub-section { border-top: 1px dashed var(--border); padding-top: 10px; margin-top: 10px; }
+  .sub-title { font-size: 0.85rem; font-weight: 700; color: var(--muted); margin-bottom: 8px; }
+  .hint { font-size: 0.8rem; color: var(--muted); margin: 0 0 10px; }
+
+  .storage-bar-wrap { margin-bottom: 12px; }
+  .storage-text { font-size: 0.82rem; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; gap: 8px; }
+  .bar-track { width: 100%; height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+  .bar-fill { height: 100%; background: var(--primary); width: 0%; transition: width .2s; }
+  .bar-fill.warn { background: var(--warn); }
+  .bar-fill.err { background: var(--err); }
+  .upload-box { border-top: 1px dashed var(--border); padding-top: 12px; margin-top: 8px; }
+  .progress-wrap { display: none; margin-top: 8px; }
+  .progress-wrap.active { display: block; }
+  .progress-label { font-size: 0.82rem; color: var(--muted); margin-bottom: 4px; }
+
+  .actions-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+
+  #toast {
+    position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+    max-width: 92vw; padding: 10px 16px; border-radius: 8px; color: #fff;
+    font-size: 0.9rem; font-weight: 600; box-shadow: 0 4px 12px rgba(0,0,0,.2);
+    display: none; z-index: 100;
+  }
+  #overlay {
+    position: fixed; inset: 0; background: rgba(15,23,42,.72); color: #fff;
+    display: none; align-items: center; justify-content: center; text-align: center;
+    padding: 20px; z-index: 200;
+  }
+  .term-box {
+    background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 10px 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.82rem; line-height: 1.45; height: 260px; overflow-y: auto;
+    white-space: pre-wrap; word-break: break-all; margin: 0 0 10px;
+  }
+  .term-input-row { display: flex; gap: 6px; align-items: center; }
+  .term-prompt {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-weight: 700; color: var(--muted); white-space: nowrap;
+  }
+  .term-input-row input {
+    flex: 1; min-width: 0; width: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.9rem;
+  }
+  .term-input-row button { flex-shrink: 0; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Pico PBX 管理コンソール</h1>
+    <div class="btn-group">
+      <button class="btn-sub btn-sm" id="btnAuto" onclick="toggleAuto()">自動更新: ON</button>
+      <button class="btn-sub btn-sm" onclick="fetchStatus(true)">今すぐ更新</button>
+    </div>
+  </header>
+
+  <section class="card">
+    <div class="sys-grid">
+      <div class="sys-item"><div class="sys-label">Version</div><div class="sys-val" id="sVer">-</div></div>
+      <div class="sys-item"><div class="sys-label">Uptime</div><div class="sys-val" id="sUp">-</div></div>
+      <div class="sys-item"><div class="sys-label">Free RAM</div><div class="sys-val" id="sRam">-</div></div>
+      <div class="sys-item"><div class="sys-label">Audio Core 1</div><div class="sys-val" id="sCore">-</div></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>
+      <span>物理回線 (Line 1〜4)</span>
+      <button class="btn-save btn-sm" id="btnSaveLine" onclick="saveConfig('/api/save/settings','btnSaveLine')">設定をFlash保存</button>
+    </h2>
+    <div class="lines-grid" id="linesGrid"></div>
+  </section>
+
+  <section class="card">
+    <h2>
+      <span>仮想内線 (トーキー / 特番 / UDPストリーム)</span>
+      <button class="btn-save btn-sm" id="btnSaveVext" onclick="saveConfig('/api/save/vext','btnSaveVext')">仮想内線をFlash保存</button>
+    </h2>
+    <div class="item-list" id="vextList"></div>
+    <div class="form-row">
+      <div class="field" style="flex:0 1 110px;">
+        <label for="vExt">内線番号</label>
+        <input id="vExt" type="tel" inputmode="numeric" placeholder="例: 123">
+      </div>
+      <div class="field" style="flex:2 1 180px;">
+        <label for="vFile">WAV / STREAM:&lt;port&gt; / DUPLEX:&lt;rx&gt;:&lt;ip&gt;[:&lt;tx&gt;]</label>
+        <input id="vFile" list="wavList" placeholder="例: hello.wav / STREAM:5000 / DUPLEX:5001:192.168.1.50:5001">
+        <datalist id="wavList"></datalist>
+      </div>
+      <div class="field" style="flex:0 1 110px;">
+        <label for="vLoop">再生モード</label>
+        <select id="vLoop">
+          <option value="0">ONCE</option>
+          <option value="1">LOOP</option>
+        </select>
+      </div>
+      <button onclick="applyVext()">追加 / 更新</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>
+      <span class="flex-row">
+        <span>UDP ストリーム ACL</span>
+        <span class="badge st-IDLE" id="aclModeBadge">-</span>
+      </span>
+      <div class="btn-group">
+        <button class="btn-sub btn-sm" onclick="fetchStreams(true)">更新</button>
+        <button class="btn-save btn-sm" id="btnSaveAcl" onclick="saveConfig('/api/save/stream_acl','btnSaveAcl')">ACLをFlash保存</button>
+      </div>
+    </h2>
+    <p class="hint">
+      UDP音声ストリームの受信を許可する送信元IP（単一IP または CIDR <code>/24</code> 等）を設定します。空の場合は全ストリームを拒否します。保存時は <code>wifi_config.json</code> の <code>stream_allow</code> のみ更新されます。
+    </p>
+    <div class="item-list" id="aclList">
+      <div class="empty-msg">読み込み中...</div>
+    </div>
+    <div class="form-row">
+      <div class="field" style="flex:2 1 220px;">
+        <label for="aclInput">許可 IPv4 / CIDR (例: 192.168.1.10 / 192.168.10.0/24 / *)</label>
+        <input id="aclInput" type="text" placeholder="例: 192.168.1.10" onkeydown="if(event.key==='Enter')addAclRule('stream')">
+      </div>
+      <button onclick="addAclRule('stream')">ルール追加</button>
+    </div>
+
+    <div class="sub-section">
+      <div class="sub-title">稼働中の UDP ストリーム受信状況</div>
+      <div class="item-list" id="streamStatusList">
+        <div class="empty-msg">現在アクティブなストリームはありません。</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="mgmtSection">
+    <h2>
+      <span class="flex-row">
+        <span>管理インタフェース (TCP)</span>
+        <span class="badge st-IDLE" id="mgmtStateBadge">-</span>
+        <span class="badge st-IDLE" id="mgmtAclBadge">-</span>
+      </span>
+      <div class="btn-group">
+        <button class="btn-sub btn-sm" onclick="fetchMgmt(true)">更新</button>
+        <button class="btn-save btn-sm" id="btnSaveMgmt" onclick="saveConfig('/api/save/mgmt','btnSaveMgmt')">設定をFlash保存</button>
+      </div>
+    </h2>
+    <p class="hint">
+      外部連携用の TCP 管理インタフェース（NDJSON）を設定します。ポートを <code>0</code> にするか ACL を空にすると停止します。保存時は <code>wifi_config.json</code> の <code>mgmt_*</code> 項目のみ更新されます。
+    </p>
+
+    <div id="mgmtUnavailable" class="empty-msg" style="display:none;">
+      <code>mgmt_if.py</code> が配置されていないため無効です。
+    </div>
+
+    <div id="mgmtBody">
+      <div class="form-row">
+        <div class="field" style="flex:0 1 130px;">
+          <label for="mgmtPort">TCP ポート (0で無効)</label>
+          <input id="mgmtPort" type="number" min="0" max="65535" placeholder="例: 5050">
+        </div>
+        <div class="field" style="flex:2 1 190px;">
+          <label for="mgmtToken">認証トークン (<span id="mgmtTokenState">-</span>)</label>
+          <input id="mgmtToken" type="password" placeholder="変更時のみ入力">
+        </div>
+        <button onclick="applyMgmtConfig()">ポート/トークン適用</button>
+        <button class="btn-sub" onclick="clearMgmtToken()">認証OFF</button>
+      </div>
+
+      <div class="sub-section">
+        <div class="sub-title">接続許可 IP ACL (<code>mgmt_allow</code>)</div>
+        <div class="item-list" id="mgmtAclList">
+          <div class="empty-msg">読み込み中...</div>
+        </div>
+        <div class="form-row">
+          <div class="field" style="flex:2 1 220px;">
+            <label for="mgmtAclInput">許可 IPv4 / CIDR (例: 192.168.1.10 / 192.168.10.0/24 / *)</label>
+            <input id="mgmtAclInput" type="text" placeholder="例: 192.168.1.10" onkeydown="if(event.key==='Enter')addAclRule('mgmt')">
+          </div>
+          <button onclick="addAclRule('mgmt')">ルール追加</button>
+        </div>
+      </div>
+
+      <div class="sub-section">
+        <div class="sub-title">接続中の管理クライアント</div>
+        <div class="item-list" id="mgmtClientList">
+          <div class="empty-msg">接続中のクライアントはありません。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>
+      <span>WAV 音声ファイル管理</span>
+      <button class="btn-sub btn-sm" onclick="fetchWavs(true)">一覧更新</button>
+    </h2>
+    <div class="storage-bar-wrap">
+      <div class="storage-text">
+        <span>Flash ストレージ</span>
+        <span id="storageInfo">-</span>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="storageFill"></div></div>
+    </div>
+
+    <div class="item-list" id="wavFileList">
+      <div class="empty-msg">読み込み中...</div>
+    </div>
+
+    <div class="upload-box">
+      <div class="form-row">
+        <div class="field" style="flex:2 1 200px;">
+          <label for="wavInput">アップロードするWAVファイル (8kHz / 8bit PCM)</label>
+          <input id="wavInput" type="file" accept=".wav,audio/wav" onchange="onWavFileSelected()">
+        </div>
+        <div class="field" style="flex:1 1 160px;">
+          <label for="wavSaveName">保存ファイル名 (英数字/_/-/.wav)</label>
+          <input id="wavSaveName" type="text" placeholder="例: announce.wav">
+        </div>
+        <button id="btnUploadWav" onclick="uploadWav()">アップロード</button>
+      </div>
+      <div class="progress-wrap" id="uploadProgressWrap">
+        <div class="progress-label" id="uploadProgressText">送信準備中...</div>
+        <div class="bar-track"><div class="bar-fill" id="uploadProgressBar"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="webConSection" style="display:none;">
+    <h2>
+      <span class="flex-row">
+        <span>シリアルコンソール (工事用)</span>
+        <span class="badge st-CONNECTED" id="webConBadge">-</span>
+      </span>
+      <div class="btn-group">
+        <button class="btn-sub btn-sm" onclick="clearTerm()">画面クリア</button>
+        <button class="btn-danger btn-sm" onclick="disableWebConsole()">WebコンソールをOFF</button>
+      </div>
+    </h2>
+    <p class="hint">
+      シリアルコマンド（<code>tune</code> / <code>SET TUNE</code> / <code>diag</code> / <code>debug dtmf</code> 等）を実行できます。入力欄で <code>↑</code> / <code>↓</code> キーにより履歴を呼び出せます。
+    </p>
+    <pre class="term-box" id="termOut"></pre>
+    <div class="term-input-row">
+      <span class="term-prompt">PBX&gt;</span>
+      <input id="termIn" type="text" autocomplete="off" spellcheck="false"
+             placeholder="コマンドを入力 (例: help / tune / diag)"
+             onkeydown="onTermKey(event)">
+      <button id="btnTermSend" onclick="sendTermCmd()">送信</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>システム操作</h2>
+    <p class="hint" style="font-size:0.85rem;">
+      各設定の変更は即座にメモリへ反映されます。再起動後も維持する場合は、上の「Flash保存」を押してから再起動してください。
+    </p>
+    <div class="actions-bar">
+      <button class="btn-danger" onclick="rebootPbx()">PBX を再起動</button>
+    </div>
+  </section>
+</div>
+
+<div id="toast"></div>
+<div id="overlay">
+  <div>
+    <h2 style="justify-content:center; color:#fff;">PBX を再起動しています...</h2>
+    <p>再接続を待機しています。しばらくお待ちください。</p>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+let autoRefresh = true;
+let pollTimer = null;
+let pollInFlight = false;
+let toastTimer = null;
+let uploading = false;
+let rebooting = false;
+let hasActiveStreams = false;
+let mgmtLoaded = false;
+let mgmtRunning = false;
+let mgmtPollTick = 0;
+let webConEnabled = false;
+let webConSeq = 0;
+let termSending = false;
+let lastVextJson = "";
+const termHistory = [];
+let termHistIdx = -1;
+let termSaved = "";
+const lineCache = {};
+let vextCache = {};
+let wavNamesCache = [];
+const aclState = { stream: [], mgmt: [] };
+
+const ACL_CFG = {
+  stream: {
+    url: "/api/stream/acl", inputId: "aclInput", listId: "aclList",
+    badgeId: "aclModeBadge", saveBtnId: "btnSaveAcl",
+    emptyMsg: "許可ルールはありません（すべてのUDPストリームを拒否）。",
+    wildWarn: "'*' (全IP許可) を追加しますか？LAN内の任意の端末からUDPストリームを受け付けるようになります。",
+    delPrefix: "ACLルール",
+    onUpdated: async (r) => {
+      renderAclUI("stream", r.acl, r.acl_mode);
+      await fetchStreams(false);
+    }
+  },
+  mgmt: {
+    url: "/api/mgmt/acl", inputId: "mgmtAclInput", listId: "mgmtAclList",
+    badgeId: "mgmtAclBadge", saveBtnId: "btnSaveMgmt",
+    emptyMsg: "許可ルールはありません（すべての管理接続を拒否）。",
+    wildWarn: "'*' (全IP許可) を追加しますか？LAN内の任意の端末から管理インタフェースへ接続可能になります。",
+    delPrefix: "管理I/FのACLルール",
+    onUpdated: (r) => { renderMgmt(r); }
+  }
+};
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+function showToast(msg, ok = true) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.style.background = ok ? "#16a34a" : "#dc2626";
+  el.style.display = "block";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.display = "none"; }, 4000);
+}
+
+function fmtUptime(sec) {
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return (d > 0 ? d + "d " : "") + h + "h " + m + "m " + s + "s";
+}
+
+function fmtSize(bytes) {
+  if (bytes >= 1048576) return (bytes / 1048576).toFixed(2) + " MB";
+  return (bytes / 1024).toFixed(1) + " KB";
+}
+
+function isDuplexSpec(file) {
+  return String(file || "").trim().toUpperCase().startsWith("DUPLEX:");
+}
+
+function isStreamSpec(file) {
+  const u = String(file || "").trim().toUpperCase();
+  return u === "STREAM" || u.startsWith("STREAM:") || u.startsWith("DUPLEX:");
+}
+
+async function apiJson(url, opts = {}) {
+  const res = await fetch(url, { cache: "no-store", ...opts });
+  let data = null;
+  try { data = await res.json(); } catch (_) {}
+  return { res, data };
+}
+
+async function apiPost(url, body = {}) {
+  const { res, data } = await apiJson(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  if (data && typeof data === "object") return data;
+  return { ok: false, msg: `HTTP ${res.status}` };
+}
+
+function setDirty(btnId, dirty) {
+  $(btnId).classList.toggle("dirty-pulse", dirty);
+}
+
+async function saveConfig(url, btnId) {
+  try {
+    const r = await apiPost(url);
+    showToast(r.msg, r.ok);
+    if (r.ok) setDirty(btnId, false);
+  } catch (e) {
+    showToast("保存エラー: " + e.message, false);
+  }
+}
+
+// --- 物理回線 ---
+function renderLines(lines) {
+  const grid = $("linesGrid");
+  lines.forEach(l => {
+    lineCache[l.line_id] = l;
+    let card = $("line-card-" + l.line_id);
+    if (!card) {
+      card = document.createElement("div");
+      card.className = "line-card";
+      card.id = "line-card-" + l.line_id;
+      card.innerHTML = `
+        <div class="line-head">
+          <span class="line-title" id="lt-${l.line_id}"></span>
+          <span class="badge" id="lb-${l.line_id}"></span>
+        </div>
+        <div class="line-meta" id="lm-${l.line_id}"></div>
+        <button class="btn-sub btn-sm" onclick="toggleEdit(${l.line_id})">設定編集</button>
+        <div class="edit-box" id="le-${l.line_id}">
+          <div class="form-row">
+            <div class="field">
+              <label>内線番号</label>
+              <input id="in-ext-${l.line_id}" type="tel" inputmode="numeric">
+            </div>
+            <div class="field">
+              <label>ホットライン (空欄でOFF)</label>
+              <input id="in-hl-${l.line_id}" type="tel" inputmode="numeric" placeholder="OFF">
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="field">
+              <label>Talking CID</label>
+              <select id="in-tcid-${l.line_id}">
+                <option value="OFF">OFF</option>
+                <option value="ON">ON</option>
+              </select>
+            </div>
+            <button class="btn-sm" onclick="applyLine(${l.line_id})">メモリに反映</button>
+          </div>
+        </div>`;
+      grid.appendChild(card);
+    }
+
+    $("lt-" + l.line_id).textContent = `Line ${l.line_id} [Ext: ${l.ext}]`;
+    const badge = $("lb-" + l.line_id);
+    badge.textContent = l.state;
+    badge.className = "badge st-" + l.state;
+
+    const hook = l.offhook ? "OFF-HOOK" : "ON-HOOK";
+    const hl = l.hotline ? `HL: <strong>${esc(l.hotline)}</strong>` : "HL: OFF";
+    const tcid = l.tcid ? "TCID: <strong>ON</strong>" : "TCID: OFF";
+    let extra = "";
+    if (l.connected_line_id !== null) {
+      extra = `<br>通話/着信相手: <strong>Line ${l.connected_line_id} [Ext:${esc(l.connected_ext)}]</strong>`;
+    } else if (l.playing_vext !== null) {
+      const label = isDuplexSpec(l.playing_file) ? "DUPLEX通話中" : "再生中";
+      extra = `<br>${label}: <strong>VEXT ${esc(l.playing_vext)} (${esc(l.playing_file)})</strong>`;
+    } else if (l.playing_file !== null) {
+      const label = isDuplexSpec(l.playing_file) ? "DUPLEX通話中" : "アナウンス";
+      extra = `<br>${label}: <strong>${esc(l.playing_file)}</strong>`;
+    }
+    $("lm-" + l.line_id).innerHTML =
+      `Hook: <strong>${hook}</strong> (${l.pin_high ? "H" : "L"}) | ${hl} | ${tcid}${extra}`;
+  });
+}
+
+function toggleEdit(lineId) {
+  const box = $("le-" + lineId);
+  const opening = !box.classList.contains("open");
+  box.classList.toggle("open", opening);
+  if (opening && lineCache[lineId]) {
+    const l = lineCache[lineId];
+    $("in-ext-" + lineId).value = l.ext;
+    $("in-hl-" + lineId).value = l.hotline || "";
+    $("in-tcid-" + lineId).value = l.tcid ? "ON" : "OFF";
+  }
+}
+
+async function applyLine(lineId) {
+  const cur = lineCache[lineId];
+  const newExt = $("in-ext-" + lineId).value.trim();
+  const newHl = $("in-hl-" + lineId).value.trim();
+  const newTcid = $("in-tcid-" + lineId).value;
+
+  const msgs = [];
+  let allOk = true;
+  try {
+    if (!cur || newExt !== cur.ext) {
+      const r = await apiPost("/api/line/ext", { line_id: lineId, ext: newExt });
+      msgs.push(r.msg); if (!r.ok) allOk = false;
+    }
+    const curHl = (cur && cur.hotline) ? cur.hotline : "";
+    if (newHl !== curHl) {
+      const r = await apiPost("/api/line/hotline", { line_id: lineId, hotline: newHl || null });
+      msgs.push(r.msg); if (!r.ok) allOk = false;
+    }
+    const curTcid = (cur && cur.tcid) ? "ON" : "OFF";
+    if (newTcid !== curTcid) {
+      const r = await apiPost("/api/line/tcid", { line_id: lineId, tcid: newTcid });
+      msgs.push(r.msg); if (!r.ok) allOk = false;
+    }
+
+    if (msgs.length === 0) {
+      showToast("変更はありません", true);
+    } else {
+      showToast(msgs.join(" / "), allOk);
+      if (allOk) {
+        setDirty("btnSaveLine", true);
+        $("le-" + lineId).classList.remove("open");
+      }
+      await fetchStatus();
+    }
+  } catch (e) {
+    showToast("通信エラー: " + e.message, false);
+  }
+}
+
+// --- 仮想内線 ---
+function renderVexts(vexts) {
+  const serialized = JSON.stringify(vexts || {});
+  if (serialized === lastVextJson) return;
+  lastVextJson = serialized;
+  vextCache = vexts || {};
+
+  const box = $("vextList");
+  const keys = Object.keys(vextCache).sort();
+  if (keys.length === 0) {
+    box.innerHTML = `<div class="empty-msg">仮想内線は登録されていません。</div>`;
+    return;
+  }
+  box.innerHTML = keys.map(ext => {
+    const v = vextCache[ext];
+    let badge;
+    if (isDuplexSpec(v.file)) {
+      badge = `<span class="badge st-CONNECTED">DUPLEX</span>`;
+    } else if (isStreamSpec(v.file)) {
+      badge = `<span class="badge st-DIAL_TONE">STREAM</span>`;
+    } else {
+      badge = `<span class="badge st-PLAYING">${v.loop ? "LOOP" : "ONCE"}</span>`;
+    }
+    return `<div class="list-item">
+      <div><strong>Ext: ${esc(ext)}</strong> &rarr; ${esc(v.file)} ${badge}</div>
+      <div class="btn-group">
+        <button class="btn-sub btn-sm" onclick="fillVext('${esc(ext)}')">編集</button>
+        <button class="btn-danger btn-sm" onclick="delVext('${esc(ext)}')">削除</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function fillVext(ext) {
+  const v = vextCache[ext];
+  if (!v) return;
+  $("vExt").value = ext;
+  $("vFile").value = v.file || "";
+  $("vLoop").value = v.loop ? "1" : "0";
+  $("vExt").focus();
+}
+
+async function applyVext() {
+  const ext = $("vExt").value.trim();
+  const file = $("vFile").value.trim();
+  const loop = $("vLoop").value === "1";
+  try {
+    const r = await apiPost("/api/vext/set", { ext, file, loop });
+    showToast(r.msg, r.ok);
+    if (r.ok) {
+      setDirty("btnSaveVext", true);
+      $("vExt").value = "";
+      $("vFile").value = "";
+      await fetchStatus();
+      await fetchWavs();
+    }
+  } catch (e) {
+    showToast("通信エラー: " + e.message, false);
+  }
+}
+
+async function delVext(ext) {
+  if (!confirm(`仮想内線 ${ext} を削除しますか？`)) return;
+  try {
+    const r = await apiPost("/api/vext/del", { ext });
+    showToast(r.msg, r.ok);
+    if (r.ok) {
+      setDirty("btnSaveVext", true);
+      await fetchStatus();
+      await fetchWavs();
+    }
+  } catch (e) {
+    showToast("通信エラー: " + e.message, false);
+  }
+}
+
+// --- ACL 共通UI (UDPストリーム / 管理I/F) ---
+function renderAclUI(kind, acl, mode) {
+  const cfg = ACL_CFG[kind];
+  const rules = Array.isArray(acl) ? acl.slice() : [];
+  aclState[kind] = rules;
+
+  const badge = $(cfg.badgeId);
+  if (mode === "allow_all") {
+    badge.textContent = "全許可 (ALLOW ALL)";
+    badge.className = "badge st-CALLING";
+  } else if (mode === "filter") {
+    badge.textContent = `ACL有効 (${rules.length}件)`;
+    badge.className = "badge st-CONNECTED";
+  } else {
+    badge.textContent = "全拒否 (DENY ALL)";
+    badge.className = "badge st-BUSY";
+  }
+
+  const box = $(cfg.listId);
+  if (rules.length === 0) {
+    box.innerHTML = `<div class="empty-msg">${cfg.emptyMsg}</div>`;
+    return;
+  }
+  box.innerHTML = rules.map((rule, idx) => {
+    const isWild = (rule === "*" || rule === "0.0.0.0/0");
+    const tag = isWild
+      ? `<span class="badge st-CALLING">ALL</span>`
+      : rule.includes("/")
+        ? `<span class="badge st-DIAL_TONE">CIDR</span>`
+        : `<span class="badge st-IDLE">IP</span>`;
+    return `<div class="list-item">
+      <div><strong>${esc(rule)}</strong> ${tag}</div>
+      <button class="btn-danger btn-sm" onclick="delAclRule('${kind}',${idx})">削除</button>
+    </div>`;
+  }).join("");
+}
+
+async function pushAcl(kind, nextList) {
+  const cfg = ACL_CFG[kind];
+  try {
+    const r = await apiPost(cfg.url, { allow: nextList });
+    showToast(r.msg, r.ok);
+    if (r.ok) {
+      setDirty(cfg.saveBtnId, true);
+      await cfg.onUpdated(r);
+      return true;
+    }
+  } catch (e) {
+    showToast("通信エラー: " + e.message, false);
+  }
+  return false;
+}
+
+async function addAclRule(kind) {
+  const cfg = ACL_CFG[kind];
+  const input = $(cfg.inputId);
+  const rule = input.value.trim();
+  if (!rule) {
+    showToast("IPアドレスまたはCIDRを入力してください", false);
+    return;
+  }
+  if ((rule === "*" || rule === "0.0.0.0/0") && !confirm(cfg.wildWarn)) return;
+  if (await pushAcl(kind, [...aclState[kind], rule])) {
+    input.value = "";
+  }
+}
+
+async function delAclRule(kind, idx) {
+  const target = aclState[kind][idx];
+  if (target === undefined) return;
+  if (!confirm(`${ACL_CFG[kind].delPrefix} '${target}' を削除しますか？`)) return;
+  await pushAcl(kind, aclState[kind].filter((_, i) => i !== idx));
+}
+
+// --- UDP ストリーム受信状況 ---
+function renderStreams(streams) {
+  const box = $("streamStatusList");
+  hasActiveStreams = Array.isArray(streams) && streams.length > 0;
+  if (!hasActiveStreams) {
+    box.innerHTML = `<div class="empty-msg">現在アクティブなストリームはありません。</div>`;
+    return;
+  }
+
+  box.innerHTML = streams.map(s => {
+    const rxBadge = s.receiving
+      ? `<span class="badge st-CONNECTED">RX</span>`
+      : `<span class="badge st-CALLING">WAIT</span>`;
+    const dropInfo = s.dropped_packets > 0
+      ? `<span class="err-txt">拒否: ${s.dropped_packets}${s.last_dropped_ip ? " (" + esc(s.last_dropped_ip) + ")" : ""}</span>`
+      : `<span>拒否: 0</span>`;
+
+    if (s.duplex) {
+      const txDst = `${esc(s.tx_host)}:${esc(s.tx_port)}`;
+      const txErr = s.tx_errors > 0 ? `<span class="err-txt">送信エラー: ${s.tx_errors}</span>` : "";
+      return `<div class="list-item">
+        <div>
+          <span class="badge st-CONNECTED">DUPLEX</span>
+          <strong>UDP:${esc(s.port)} &harr; ${txDst}</strong> ${rxBadge}
+        </div>
+        <div class="item-meta">
+          <span>バッファ: ${s.buffered_ms}ms</span>
+          <span>受信: ${s.rx_packets} pkts</span>
+          <span>送信: ${s.tx_packets} pkts</span>
+          ${txErr}
+          ${dropInfo}
+        </div>
+      </div>`;
+    }
+
+    return `<div class="list-item">
+      <div><strong>UDP:${esc(s.port)}</strong> ${rxBadge}</div>
+      <div class="item-meta">
+        <span>聴取: ${s.listeners}ch</span>
+        <span>バッファ: ${s.buffered_ms}ms</span>
+        <span>受信: ${s.rx_packets} pkts</span>
+        ${dropInfo}
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function fetchStreams(manual = false) {
+  try {
+    const { res, data } = await apiJson("/api/streams");
+    if (!res.ok || !data || !data.ok) return;
+    renderAclUI("stream", data.acl, data.acl_mode);
+    renderStreams(data.streams);
+    if (manual) showToast("ストリーム情報を更新しました", true);
+  } catch (e) {
+    if (manual) showToast("ストリーム情報の取得に失敗: " + e.message, false);
+  }
+}
+
+// --- 管理インタフェース (TCP) 設定 & クライアント状況 ---
+function renderMgmt(data) {
+  const unavail = $("mgmtUnavailable");
+  const body = $("mgmtBody");
+  const stBadge = $("mgmtStateBadge");
+  const aclBadge = $("mgmtAclBadge");
+  const saveBtn = $("btnSaveMgmt");
+
+  if (!data || !data.available) {
+    mgmtRunning = false;
+    unavail.style.display = "block";
+    body.style.display = "none";
+    saveBtn.disabled = true;
+    stBadge.textContent = "未導入";
+    stBadge.className = "badge st-IDLE";
+    aclBadge.textContent = "-";
+    aclBadge.className = "badge st-IDLE";
+    return;
+  }
+
+  unavail.style.display = "none";
+  body.style.display = "block";
+  saveBtn.disabled = false;
+  mgmtRunning = !!data.running;
+
+  if (data.running) {
+    stBadge.textContent = `稼働中 TCP:${data.port}`;
+    stBadge.className = "badge st-CONNECTED";
+  } else if (data.port > 0) {
+    stBadge.textContent = `停止中 (TCP:${data.port})`;
+    stBadge.className = "badge st-IDLE";
+  } else {
+    stBadge.textContent = "無効 (Port:0)";
+    stBadge.className = "badge st-IDLE";
+  }
+
+  renderAclUI("mgmt", data.acl, data.acl_mode);
+
+  const portInput = $("mgmtPort");
+  if (document.activeElement !== portInput) {
+    portInput.value = String(data.port ?? 0);
+  }
+
+  const tokState = $("mgmtTokenState");
+  const tokInput = $("mgmtToken");
+  if (data.token_set) {
+    tokState.textContent = `認証ON / ${data.token_len}文字`;
+    tokInput.placeholder = "設定済み（変更時のみ入力）";
+  } else {
+    tokState.textContent = "認証OFF";
+    tokInput.placeholder = "未設定（トークンを入力して有効化）";
+  }
+
+  const cliBox = $("mgmtClientList");
+  const clients = Array.isArray(data.clients) ? data.clients : [];
+  if (clients.length === 0) {
+    cliBox.innerHTML = `<div class="empty-msg">接続中のクライアントはありません（最大 ${esc(data.max_clients)} 接続）。</div>`;
+  } else {
+    cliBox.innerHTML = clients.map(c => {
+      const authBadge = c.authed
+        ? `<span class="badge st-CONNECTED">AUTHED</span>`
+        : `<span class="badge st-CALLING">UNAUTH</span>`;
+      const dropStr = c.dropped > 0
+        ? `<span class="err-txt">破棄: ${c.dropped}</span>`
+        : `<span>破棄: 0</span>`;
+      return `<div class="list-item">
+        <div><strong>${esc(c.ip)}</strong> ${authBadge}</div>
+        <div class="item-meta">
+          <span>接続時間: ${fmtUptime(c.uptime_sec)}</span>
+          ${dropStr}
+        </div>
+      </div>`;
+    }).join("");
+  }
+}
+
+async function fetchMgmt(manual = false) {
+  try {
+    const { res, data } = await apiJson("/api/mgmt");
+    if (!res.ok || !data || !data.ok) return;
+    mgmtLoaded = true;
+    renderMgmt(data);
+    if (manual) showToast("管理インタフェース情報を更新しました", true);
+  } catch (e) {
+    if (manual) showToast("管理インタフェース情報の取得に失敗: " + e.message, false);
+  }
+}
+
+async function applyMgmtConfig() {
+  const portStr = $("mgmtPort").value.trim();
+  const tokInput = $("mgmtToken");
+  const token = tokInput.value;
+  if (portStr === "" || !/^\d+$/.test(portStr)) {
+    showToast("ポート番号は 0 または 1024〜65535 の整数で入力してください", false);
+    return;
+  }
+  const payload = { port: parseInt(portStr, 10) };
+  if (token !== "") payload.token = token;
+  try {
+    const r = await apiPost("/api/mgmt/config", payload);
+    showToast(r.msg, r.ok);
+    if (r.ok) {
+      tokInput.value = "";
+      renderMgmt(r);
+      setDirty("btnSaveMgmt", true);
+    }
+  } catch (e) {
+    showToast("通信エラー: " + e.message, false);
+  }
+}
+
+async function clearMgmtToken() {
+  if (!confirm("管理インタフェースの認証トークンを消去（認証OFF）しますか？")) return;
+  try {
+    const r = await apiPost("/api/mgmt/config", { clear_token: true });
+    showToast(r.msg, r.ok);
+    if (r.ok) {
+      $("mgmtToken").value = "";
+      renderMgmt(r);
+      setDirty("btnSaveMgmt", true);
+    }
+  } catch (e) {
+    showToast("通信エラー: " + e.message, false);
+  }
+}
+
+// --- WAV ファイル管理 ---
+function renderWavFiles(data) {
+  const used = Math.max(0, data.total_bytes - data.free_bytes);
+  const pct = data.total_bytes > 0 ? Math.min(100, Math.round((used / data.total_bytes) * 100)) : 0;
+  $("storageInfo").textContent =
+    `空き ${fmtSize(data.free_bytes)} / 全体 ${fmtSize(data.total_bytes)} (使用 ${pct}%)`;
+  const fill = $("storageFill");
+  fill.style.width = pct + "%";
+  fill.className = "bar-fill" + (pct >= 90 ? " err" : pct >= 75 ? " warn" : "");
+
+  const files = Array.isArray(data.files) ? data.files : [];
+  wavNamesCache = files.map(f => f.name);
+  $("wavList").innerHTML = files.map(f => `<option value="${esc(f.name)}">`).join("");
+
+  const box = $("wavFileList");
+  if (!files.length) {
+    box.innerHTML = `<div class="empty-msg">WAVファイルはありません。</div>`;
+    return;
+  }
+  box.innerHTML = files.map((f, idx) => {
+    const badges = [];
+    if (f.is_digit) badges.push(`<span class="badge st-TCID">TCID</span>`);
+    if (f.in_use && f.in_use.length) {
+      badges.push(`<span class="badge st-CONNECTED">VEXT: ${esc(f.in_use.join(", "))}</span>`);
+    }
+    const dlUrl = `/api/wavs/download?name=${encodeURIComponent(f.name)}`;
+    return `<div class="list-item">
+      <div>
+        <div><strong>${esc(f.name)}</strong></div>
+        <div class="item-meta"><span>${fmtSize(f.size)}</span>${badges.join("")}</div>
+      </div>
+      <div class="btn-group">
+        <a class="btn-link btn-sub btn-sm" href="${dlUrl}" download="${esc(f.name)}">DL</a>
+        <button class="btn-danger btn-sm" onclick="deleteWavByIdx(${idx})">削除</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function fetchWavs(manual = false) {
+  try {
+    const { res, data } = await apiJson("/api/wavs/list");
+    if (!res.ok || !data || !data.ok) return;
+    renderWavFiles(data);
+    if (manual) showToast("WAVファイル一覧を更新しました", true);
+  } catch (e) {
+    if (manual) showToast("WAV一覧の取得に失敗: " + e.message, false);
+  }
+}
+
+function onWavFileSelected() {
+  const input = $("wavInput");
+  if (!input.files || !input.files.length) return;
+  let fname = input.files[0].name.replace(/[^A-Za-z0-9_.-]/g, "_");
+  if (!fname.toLowerCase().endsWith(".wav")) fname += ".wav";
+  $("wavSaveName").value = fname;
+}
+
+function uploadWav() {
+  if (uploading) return;
+  const input = $("wavInput");
+  const nameInput = $("wavSaveName");
+  const file = input.files && input.files[0];
+  if (!file) {
+    showToast("WAVファイルを選択してください", false);
+    return;
+  }
+  const targetName = nameInput.value.trim();
+  if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.wav$/i.test(targetName) || targetName.includes("..")) {
+    showToast("ファイル名は半角英数字・_・- のみ、末尾は .wav にしてください", false);
+    return;
+  }
+
+  uploading = true;
+  stopPolling();
+  const btn = $("btnUploadWav");
+  const pWrap = $("uploadProgressWrap");
+  const pBar = $("uploadProgressBar");
+  const pTxt = $("uploadProgressText");
+  btn.disabled = true;
+  pWrap.classList.add("active");
+  pBar.style.width = "0%";
+  pTxt.textContent = `送信開始: ${targetName} (${fmtSize(file.size)})`;
+
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "/api/wavs/upload?name=" + encodeURIComponent(targetName), true);
+  xhr.setRequestHeader("Content-Type", "audio/wav");
+
+  xhr.upload.onprogress = (ev) => {
+    if (ev.lengthComputable && ev.total > 0) {
+      const pct = Math.round((ev.loaded / ev.total) * 100);
+      pBar.style.width = pct + "%";
+      pTxt.textContent = `転送中: ${pct}% (${fmtSize(ev.loaded)} / ${fmtSize(ev.total)})`;
+    }
+  };
+
+  const cleanup = () => {
+    uploading = false;
+    btn.disabled = false;
+    schedulePoll();
+  };
+
+  xhr.onload = async () => {
+    cleanup();
+    let r = null;
+    try { r = JSON.parse(xhr.responseText); } catch (_) {}
+    if (xhr.status >= 200 && xhr.status < 300 && r && r.ok) {
+      pBar.style.width = "100%";
+      pTxt.textContent = "完了: " + r.msg;
+      showToast(r.msg, true);
+      input.value = "";
+      nameInput.value = "";
+      setTimeout(() => pWrap.classList.remove("active"), 2500);
+      await fetchWavs();
+    } else {
+      const msg = (r && r.msg) ? r.msg : `アップロード失敗 (HTTP ${xhr.status})`;
+      pTxt.textContent = "エラー: " + msg;
+      showToast(msg, false);
+    }
+  };
+
+  xhr.onerror = () => {
+    cleanup();
+    pTxt.textContent = "通信エラーが発生しました";
+    showToast("アップロード中に通信エラーが発生しました", false);
+  };
+
+  xhr.send(file);
+}
+
+function deleteWavByIdx(idx) {
+  const name = wavNamesCache[idx];
+  if (name) deleteWav(name, false);
+}
+
+async function deleteWav(name, force = false) {
+  if (!force && !confirm(`WAVファイル '${name}' を削除しますか？`)) return;
+  try {
+    const r = await apiPost("/api/wavs/delete", { name, force });
+    if (!r.ok && r.in_use && !force) {
+      if (confirm(`'${name}' は仮想内線 (${r.in_use.join(", ")}) で使用中です。\n本当に削除しますか？`)) {
+        await deleteWav(name, true);
+      }
+      return;
+    }
+    showToast(r.msg, r.ok);
+    if (r.ok) await fetchWavs();
+  } catch (e) {
+    showToast("削除エラー: " + e.message, false);
+  }
+}
+
+// --- 再起動・再接続 ---
+function beginRebootWait() {
+  rebooting = true;
+  stopPolling();
+  $("overlay").style.display = "flex";
+  setTimeout(waitReconnect, 3000);
+}
+
+async function rebootPbx() {
+  if (!confirm("PBX マイコンを再起動します。進行中の通話は切断されます。よろしいですか？")) return;
+  try {
+    const r = await apiPost("/api/reboot");
+    if (r.ok) beginRebootWait();
+    else showToast(r.msg, false);
+  } catch (e) {
+    showToast("再起動リクエスト失敗: " + e.message, false);
+  }
+}
+
+async function waitReconnect() {
+  try {
+    const { res } = await apiJson("/api/status");
+    if (res.ok) {
+      rebooting = false;
+      $("overlay").style.display = "none";
+      showToast("再起動が完了しました", true);
+      await refreshAll();
+      schedulePoll();
+      return;
+    }
+  } catch (_) {}
+  setTimeout(waitReconnect, 2000);
+}
+
+// --- 直列ポーリング (同時接続数を抑え Pico 側の3接続上限を保護) ---
+async function fetchStatus(manual = false) {
+  if ((uploading || rebooting) && !manual) return;
+  try {
+    const { res, data: st } = await apiJson("/api/status");
+    if (!res.ok || !st) return;
+
+    $("sVer").textContent = "v" + st.version;
+    $("sUp").textContent = fmtUptime(st.uptime);
+    $("sRam").textContent = (st.free_ram / 1024).toFixed(1) + " KB";
+    $("sCore").textContent = st.audio_core1 ? "RUNNING" : "STOPPED";
+    renderLines(st.lines);
+    renderVexts(st.virtual_exts);
+    if (st.web_console !== undefined) updateWebConsoleUI(st.web_console);
+
+    const anyStreamPlaying = st.lines.some(l => l.state === "PLAYING" && isStreamSpec(l.playing_file));
+    mgmtPollTick = (mgmtPollTick + 1) % 3;
+    if (manual || ((!mgmtLoaded || mgmtRunning) && mgmtPollTick === 0)) {
+      await fetchMgmt(false);
+    }
+    if (manual || anyStreamPlaying || hasActiveStreams) {
+      await fetchStreams(false);
+    }
+    if (webConEnabled) {
+      await fetchConsoleLog();
+    }
+    if (manual) {
+      await fetchWavs();
+      showToast("ステータスを更新しました", true);
+    }
+  } catch (_) {}
+}
+
+function stopPolling() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+}
+
+function schedulePoll(delayMs = 1000) {
+  stopPolling();
+  if (!autoRefresh || uploading || rebooting || document.hidden) return;
+  pollTimer = setTimeout(pollOnce, delayMs);
+}
+
+async function pollOnce() {
+  pollTimer = null;
+  if (!autoRefresh || uploading || rebooting || document.hidden || pollInFlight) return;
+  pollInFlight = true;
+  try {
+    await fetchStatus(false);
+  } finally {
+    pollInFlight = false;
+    schedulePoll(1000);
+  }
+}
+
+function toggleAuto() {
+  autoRefresh = !autoRefresh;
+  $("btnAuto").textContent = "自動更新: " + (autoRefresh ? "ON" : "OFF");
+  if (autoRefresh) schedulePoll(0);
+  else stopPolling();
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopPolling();
+  else if (autoRefresh && !uploading && !rebooting) schedulePoll(0);
+});
+
+// --- 工事用 Web シリアルコンソール ---
+function fmtRemain(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function updateWebConsoleUI(wc) {
+  const sec = $("webConSection");
+  const badge = $("webConBadge");
+  const enabled = !!(wc && wc.enabled);
+
+  if (enabled) {
+    sec.style.display = "block";
+    if (wc.remaining_sec !== null && wc.remaining_sec !== undefined) {
+      badge.textContent = `有効 (残り ${fmtRemain(wc.remaining_sec)})`;
+      badge.className = "badge st-CALLING";
+    } else {
+      badge.textContent = "有効 (無期限)";
+      badge.className = "badge st-CONNECTED";
+    }
+    webConEnabled = true;
+  } else {
+    sec.style.display = "none";
+    webConEnabled = false;
+  }
+}
+
+function appendTermText(text) {
+  if (!text) return;
+  const el = $("termOut");
+  const atBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) < 30;
+  el.textContent += text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (el.textContent.length > 24000) {
+    el.textContent = el.textContent.slice(-20000);
+  }
+  if (atBottom) el.scrollTop = el.scrollHeight;
+}
+
+function clearTerm() {
+  $("termOut").textContent = "";
+}
+
+async function fetchConsoleLog() {
+  if (!webConEnabled || uploading || rebooting) return;
+  try {
+    const { res, data } = await apiJson("/api/console/log?since=" + webConSeq);
+    if (res.status === 403) {
+      updateWebConsoleUI({ enabled: false });
+      return;
+    }
+    if (!res.ok || !data || !data.ok) return;
+    if (data.seq !== undefined) webConSeq = data.seq;
+    if (data.text) appendTermText(data.text);
+    if (data.web_console) updateWebConsoleUI(data.web_console);
+  } catch (_) {}
+}
+
+function onTermKey(ev) {
+  const input = $("termIn");
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    sendTermCmd();
+  } else if (ev.key === "ArrowUp") {
+    if (!termHistory.length) return;
+    ev.preventDefault();
+    if (termHistIdx === -1) {
+      termSaved = input.value;
+      termHistIdx = termHistory.length - 1;
+    } else if (termHistIdx > 0) {
+      termHistIdx--;
+    }
+    input.value = termHistory[termHistIdx];
+  } else if (ev.key === "ArrowDown") {
+    if (termHistIdx === -1) return;
+    ev.preventDefault();
+    if (termHistIdx < termHistory.length - 1) {
+      termHistIdx++;
+      input.value = termHistory[termHistIdx];
+    } else {
+      termHistIdx = -1;
+      input.value = termSaved;
+      termSaved = "";
+    }
+  }
+}
+
+async function sendTermCmd(overrideCmd = null) {
+  if (termSending) return;
+  const input = $("termIn");
+  const cmd = (overrideCmd !== null ? overrideCmd : input.value).trim();
+  if (!cmd) return;
+
+  if (overrideCmd === null) {
+    if (!termHistory.length || termHistory[termHistory.length - 1] !== cmd) {
+      termHistory.push(cmd);
+      if (termHistory.length > 32) termHistory.shift();
+    }
+    termHistIdx = -1;
+    termSaved = "";
+    input.value = "";
+  }
+
+  termSending = true;
+  $("btnTermSend").disabled = true;
+  try {
+    const { res, data: r } = await apiJson("/api/console/exec", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cmd })
+    });
+    if (!res.ok || !r || !r.ok) {
+      showToast((r && r.msg) || `コマンド実行エラー (HTTP ${res.status})`, false);
+      if (res.status === 403) updateWebConsoleUI({ enabled: false });
+      return;
+    }
+    if (r.seq !== undefined && r.seq > webConSeq) webConSeq = r.seq;
+    if (r.text) appendTermText(r.text);
+    if (r.web_console) updateWebConsoleUI(r.web_console);
+    if (r.rebooting) beginRebootWait();
+  } catch (e) {
+    showToast("通信エラー: " + e.message, false);
+  } finally {
+    termSending = false;
+    $("btnTermSend").disabled = false;
+  }
+}
+
+async function disableWebConsole() {
+  if (!confirm("WebコンソールをOFFにしますか？\n再度有効にするには物理シリアルコンソールまたは wifi_config.json の編集が必要です。")) return;
+  await sendTermCmd("SET WEBCON OFF");
+  showToast("WebコンソールをOFFにしました", true);
+}
+
+async function refreshAll() {
+  await fetchStatus(false);
+  await fetchWavs(false);
+  await fetchStreams(false);
+  await fetchMgmt(false);
+}
+
+async function initPage() {
+  await refreshAll();
+  schedulePoll(1000);
+}
+
+initPage();
+</script>
+</body>
+</html>

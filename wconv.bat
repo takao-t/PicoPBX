@@ -1,0 +1,12 @@
+ffmpeg -y -i 0.wav -af "volume=1.0" -ac 1 -ar 8000 -acodec pcm_u8 digit0.wav
+ffmpeg -y -i 1.wav -af "volume=1.0" -ac 1 -ar 8000 -acodec pcm_u8 digit1.wav
+ffmpeg -y -i 2.wav -af "volume=1.0" -ac 1 -ar 8000 -acodec pcm_u8 digit2.wav
+ffmpeg -y -i 3.wav -af "volume=1.0" -ac 1 -ar 8000 -acodec pcm_u8 digit3.wav
+ffmpeg -y -i 4.wav -af "volume=1.0" -ac 1 -ar 8000 -acodec pcm_u8 digit4.wav
+ffmpeg -y -i 5.wav -af "volume=1.0" -ac 1 -ar 8000 -acodec pcm_u8 digit5.wav
+ffmpeg -y -i 6.wav -af "volume=1.0" -ac 1 -ar 8000 -acodec pcm_u8 digit6.wav
+ffmpeg -y -i 7.wav -af "volume=1.0" -ac 1 -ar 8000 -acodec pcm_u8 digit7.wav
+ffmpeg -y -i 8.wav -af "volume=1.0" -ac 1 -ar 8000 -acodec pcm_u8 digit8.wav
+ffmpeg -y -i 9.wav -af "volume=1.0" -ac 1 -ar 8000 -acodec pcm_u8 digit9.wav
+ffmpeg -y -i invalid.wav -af "volume=1.0" -ac 1 -ar 8000 -acodec pcm_u8 no_route.wav
+ffmpeg -y -i Coffee_on_the_Tenth_Floor.mp3 -af "volume=1.0" -ac 1 -ar 8000 -acodec pcm_u8 COTF.wav

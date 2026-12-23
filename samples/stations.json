@@ -1,0 +1,34 @@
+{
+  "5011": {
+    "name": "FluxFM Chillhop",
+    "url": "https://channels.fluxfm.de/chillhop/externalembedflxhp/stream.mp3",
+    "volume": 0.8
+  },
+  "5012": {
+    "name": "FluxFM FluxLounge",
+    "url": "https://channels.fluxfm.de/flux-lounge/externalembedflxhp/stream.mp3",
+    "volume": 0.8
+  },
+  "5013": {
+    "name": "FluxFM Xjazz",
+    "url": "https://channels.fluxfm.de/x-jazz/externalembedflxhp/stream.mp3",
+    "volume": 0.8
+  },
+  "5014": {
+    "name": "FluxFM 80s",
+    "url": "https://channels.fluxfm.de/80s/externalembedflxhp/stream.mp3",
+    "volume": 0.8
+  },
+  "5015": {
+    "name": "SomaFM Groove Salad",
+    "url": "https://ice5.somafm.com/groovesalad-256-mp3",
+    "volume": 0.8
+  },
+    "5016": {
+    "name": "This is BGM File",
+    "url": "/path/to/bgmfile.mp3",
+    "volume": 0.8,
+    "loop": true
+  }
+
+}

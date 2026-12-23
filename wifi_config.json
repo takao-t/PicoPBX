@@ -1,0 +1,14 @@
+{
+  "ssid": "your-ssid-here",
+  "password": "youre-wifi-password-here",
+  "country": "JP",
+  "hostname": "pico-pbx",
+  "port": 80,
+  "static_ip": null,
+  "auth_user": "webui-user",
+  "auth_password": "webui-password",
+  "stream_allow": ["192.168.1.50/24"],
+  "mgmt_port": 5050,
+  "mgmt_token": "my-secret-token",
+  "mgmt_allow": ["192.168.1.50/24"]
+}

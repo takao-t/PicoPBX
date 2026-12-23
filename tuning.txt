@@ -1,0 +1,47 @@
+症状別の調整ユースケース（どこを見て何を動かすか）
+
+調整時はシリアルコンソールで diag と debug dtmf ON を使うと、感覚ではなく数値で追い込めます。
+
+ケース A：DUPLEX 通話で相手側に届く声が小さい／割れる
+
+1. 対象回線で普通に発話したあと、受話器を置いて diag を実行する（前回の通話ピーク値が保持されています）。
+
+2. peak と clips を見て以下のように判断・調整します。
+
+　peak=80..175 clips=0 のように振れ幅が狭い → 該当回線の adc_gain_l1/l2/l3 を上げる（例: 2.0 → 2.5）。
+　peak=0..255 clips=42 のように上下端へ張り付いている → adc_gain_l1/l2/l3 を下げる（例: 2.0 → 1.5）。
+　目安は 通常発話で peak=30..225 付近、強めの発話でも clips=0（またはごく少数）。無音時の avg が 128 ± 10 から大きく外れている場合は、ソフトではなく 1.65 V バイアス回路側を確認する。
+
+ケース B：古いプッシュホンを繋いだがボタンが反応しない／特定キーだけ抜ける
+
+1. コンソールで debug dtmf ON を実行し、受話器を上げてボタンを長めに押す。
+
+2. 出力される [DTMF Lx] e=... L=... H=... -> NG:<理由>(<候補キー>) を見て原因別に対処する。
+
+  NG:min_power が出る（または全くログが出ない）: 入力が弱い。dtmf_gain_l1/l2/l3 を 1.5〜2.0 に上げるか、dtmf_min_power を 3000 程度まで下げる。
+  NG:twist が出る: 高群と低群の音量バランスが偏っている。dtmf_twist_ratio を 8〜12 へ広げる。
+  NG:peak / NG:energy が出る:まず diag で clips が増えていないか確認（クリップすると高調波が出て peak 判定に落ちます → dtmf_gain_l1/l2/l3 を下げる）。
+  クリップしていないのに 400 Hz 発信音の漏れが大きい場合は、dial_tone_amp を 60 → 40 程度へ下げる。
+  電話機自体の波形歪みが原因なら dtmf_peak_ratio を 4〜5 へ緩める。
+
+3.調整が終わったら debug dtmf OFF でログを止める。
+
+ケース C：1 回押したのに同じ数字が 2 桁入る／雑音や黒電話で誤入力される
+
+ 二重入力（チャタリング）: dtmf_release_frames を 2 → 3（48 ms）または 4（64 ms）へ増やす。
+
+ 周囲の声や黒電話ダイヤルの機械音で誤検出する: dtmf_hit_frames を 2 → 3、dtmf_peak_ratio を 6 → 8 へ引き上げる。
+
+ケース D：DUPLEX 通話で下り音声がプツプツ途切れる、または遅延を詰めたい
+
+1. 通話後に stat または diag を実行し、Audio underrun・ADC overrun・Streams の buffered_ms を確認する。
+
+2. 音が途切れる（underrun が増える）: duplex_preroll_ms と duplex_target_ms を同時に 192 または 256 へ上げる（web_ui.py 側で low / high / max_level も自動再計算されます）。
+
+3. もっと低遅延にしたい（underrun が 0 のまま安定している）: duplex_preroll_ms と duplex_target_ms を 96 や 64 へ下げて様子を見る。
+
+ケース E：TCID(Talking CID)の読み上げ音声がうるさすぎる。
+
+A. 音声ファイルの変換時にゲインを適切にする。
+
+B. 各回線の音声再生ゲインを audio_gain_l1/l2/l3/l4 で調整する。ただしこの調整はTCIDだけでなくSTREAM/DUPLEX/ファイル再生すべてで共通。
