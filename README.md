@@ -41,10 +41,10 @@ Raspberry Pi Pico 2（または 2W）を制御マイコンに採用した、ワ�
 
 ## クイックスタート
 
-1. Pico 2にMicroPythonをインストールし、`main.py` をコピーする（基本的な交換機能はこれだけで動作）。
+1. Pico 2にMicroPythonをインストールし、`main.py` をコピーする（基本的な交換機能はこれだけで動作）。ただしシリアルコンソールを使う場合には`console.py`もコピーする。シリアルコンソール無しの場合には.jsonファイルで設定を行う必要がある。
 2. Wi-Fi機能や管理機能を使う場合は、`web_ui.py`、`index.html`、`wifi_config.json`、`mgmt_if.py` を追加でコピーする。
 3. 音声通知（TCID）を使う場合は、`digit0.wav`〜`digit9.wav` を配置する。
-4. 設定変更はUSBまたはUARTシリアルコンソール（9600bps）、あるいはWeb UIから行う。
+4. 設定変更はUSBまたはUARTシリアルコンソール（115200bps）、あるいはWeb UIから行う。
 
 
 

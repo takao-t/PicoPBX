@@ -398,6 +398,7 @@ class _UdpStreamReader:
         try:
             ch.sock.sendto(mv, self.tx_addr)
             ch.tx_packets += 1
+            self.manager.act_flag = True
             return True
         except OSError:
             ch.tx_errors += 1
@@ -619,6 +620,7 @@ class _UdpStreamManager:
         self._last_allowed_ip = None
         self._apply_acl(acl_raw, strict=False)
         self.event_cb = None
+        self.act_flag = False
 
         self.duplex_preroll = _DUPLEX_PREROLL
         self.duplex_target = _DUPLEX_TARGET
@@ -713,6 +715,7 @@ class _UdpStreamManager:
                     src_ip = addr[0]
                     if self.is_ip_allowed(src_ip):
                         ch.write_from_mv(memoryview(data), len(data), now)
+                        self.act_flag = True
                     else:
                         ch.dropped_packets += 1
                         ch.last_dropped_ip = src_ip
@@ -730,6 +733,7 @@ class _UdpStreamManager:
                     if not n:
                         break
                     ch.write_from_mv(rx_mv, n, now)
+                    self.act_flag = True
 
     def get_status(self):
         now = time.ticks_ms()
@@ -1107,6 +1111,7 @@ class WebUI:
 
         self.ip = None
         self.pending_reboot = False
+        self._net_act = False
 
         self.console = None
         self.web_console = bool(cfg.get("web_console", False))
@@ -1193,11 +1198,12 @@ class WebUI:
 
     def get_web_console_status(self):
         self._check_web_console_timeout()
+        enabled = bool(self.web_console and self.console is not None)
         rem = None
-        if self.web_console and self._web_console_expire_ts > 0:
+        if enabled and self._web_console_expire_ts > 0:
             rem = max(0, int(self._web_console_expire_ts - time.time()))
         return {
-            "enabled": self.web_console,
+            "enabled": enabled,
             "timeout_min": self.web_console_timeout,
             "remaining_sec": rem
         }
@@ -1414,6 +1420,18 @@ class WebUI:
         """メインループから毎周期呼ばれる軽量UDP受信処理"""
         if self.state == self.STATE_RUNNING:
             self._stream_mgr.poll()
+
+    def pop_net_activity(self):
+        """直前のtick以降にIP側送受信(UDP/HTTP/MGMT)があればTrueを返してクリア"""
+        act = self._net_act
+        self._net_act = False
+        if self._stream_mgr.act_flag:
+            self._stream_mgr.act_flag = False
+            act = True
+        if self.mgmt and self.mgmt.act_flag:
+            self.mgmt.act_flag = False
+            act = True
+        return act
 
     def get_stream_status_text(self):
         st = self._stream_mgr.get_status()
@@ -1670,6 +1688,7 @@ class WebUI:
             return
 
         client.last_active_ms = now
+        self._net_act = True
         client.rx_buf.extend(self._rx_mv[:n])
 
         if client.header_end < 0 and len(client.rx_buf) > _MAX_REQ_SIZE:
@@ -1917,6 +1936,7 @@ class WebUI:
 
         client.tx_pos += sent
         client.last_active_ms = now
+        self._net_act = True
 
         if stage == 0 and client.tx_pos >= len(client.tx_hdr):
             client.tx_hdr = b""
@@ -2019,6 +2039,7 @@ class WebUI:
                 return
         elif method == "POST":
             data = self._parse_json_body(client)
+            client.rx_buf = None
             if data is None:
                 self._queue_err(client, "Invalid JSON body")
                 return
@@ -2130,6 +2151,8 @@ class WebUI:
         if path == "/api/console/log":
             if not self._require_web_console(client):
                 return True
+            if self.pbx.is_safe_for_periodic_gc():
+                self.pbx.run_gc()
             since_str = _parse_query_param(raw_path, "since").strip()
             try:
                 since = int(since_str) if since_str else 0
@@ -2299,6 +2322,8 @@ class WebUI:
             if len(cmd) > 128:
                 self._queue_err(client, "Command too long (max 128 chars).")
                 return True
+            if self.pbx.is_safe_for_periodic_gc():
+                gc.collect()
             seq, out = self.console.execute_from_web(cmd)
             rebooting = self.pending_reboot
             if rebooting:

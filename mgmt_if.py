@@ -87,6 +87,7 @@ class MgmtInterface:
         self._rx_mv = memoryview(self._rx_tmp)
         self._call_seq = 0
         self.running = False
+        self.act_flag = False
 
         self.bind_ip = None
         self.last_error = None
@@ -450,6 +451,7 @@ class MgmtInterface:
             return
 
         client.last_rx_ms = now
+        self.act_flag = True
         client.rx_buf.extend(self._rx_mv[:n])
         self._process_rx_buf(client)
 
@@ -508,6 +510,7 @@ class MgmtInterface:
             return
 
         client.tx_pos += sent
+        self.act_flag = True
         if client.tx_pos >= len(client.tx_cur):
             client.tx_cur = b""
             client.tx_pos = 0
