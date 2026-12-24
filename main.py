@@ -18,7 +18,7 @@ START_TIME = time.time()
 
 # UART(シリアルコンソール)設定
 Pin(1, Pin.IN, Pin.PULL_UP)
-uart = UART(0, baudrate=9600, tx=Pin(0), rx=Pin(1), txbuf=2048, rxbuf=256)
+uart = UART(0, baudrate=115200, tx=Pin(0), rx=Pin(1), txbuf=2048, rxbuf=256)
 
 _LOG_MAX_ENTRIES = 80
 _log_buf = []
@@ -167,7 +167,7 @@ CLOCK_PIN = Pin(18, Pin.OUT)
 
 # ウオッチドッグ有効化
 wdt_enabled = True
-WDT_TIMEOUT = 3000
+WDT_TIMEOUT = 5000
 
 # --- 25ms (40Hz) 固定周期tick制御用定数 ---
 TICK_MS             = 25    # 回線更新の基本周期 (25ms = 40Hz / 20Hzベル半周期)
@@ -1545,6 +1545,28 @@ class AudioWorker:
                 return True
         return False
 
+    def is_safe_for_stream_gc(self):
+        """単方向STREAM定常再生中のみTrue（WAV再生 / DUPLEX / 信号音 / ADC稼働中はFalse）"""
+        if self.pending_queue:
+            return False
+        for ach in range(ADC_MAX_CH):
+            if self._flags[_F_ADC_ENABLE + ach] != 0 or self._flags[_F_ADC_RUNNING + ach] != 0:
+                return False
+        for ch in range(AUDIO_MAX_CH):
+            st = self._flags[_F_STATE + ch]
+            if st == _ST_IDLE:
+                continue
+            if (
+                st == _ST_PLAY
+                and self._flags[_F_CANCEL + ch] == 0
+                and self._flags[_F_UNDERRUN + ch] == 0
+                and self._ch_stream_reader[ch] is not None
+                and not self._ch_is_duplex[ch]
+            ):
+                continue
+            return False
+        return True
+
     def _worker_loop(self):
         sleep_ms = time.sleep_ms
         viper_loop = _audio_viper_loop
@@ -1777,6 +1799,20 @@ class Line:
         self.state = self.STATE_IDLE
         self.connected_to = None # 通話相手のLineオブジェクト
 
+        # ダイヤルパルス検出用ハードウェア割り込み（10PPS/20PPS両対応）
+        self._irq_pulses = 0
+        self._irq_in_break = False
+        now = time.ticks_ms()
+        self._irq_break_start_ms = now
+        self._irq_make_start_ms = time.ticks_add(now, -100)
+        self._irq_last_pulse_ms = time.ticks_add(now, -100)
+        self._shk_irq_cb = self._on_shk_edge
+        self.shk.irq(
+            trigger=Pin.IRQ_FALLING | Pin.IRQ_RISING,
+            handler=self._shk_irq_cb,
+            hard=True
+        )
+
         # 状態監視・デバウンス・ダイヤル用カウンタ（すべて25ms tick単位）
         self.last_shk = self.shk.value()
         self.raw_shk = self.last_shk
@@ -1798,19 +1834,7 @@ class Line:
         self.ring_timeout_ticks = 0     # システム着信タイムアウト残tick数
         self._pbx = None
 
-        # ダイヤルパルス検出用ハードウェア割り込み（10PPS/20PPS両対応）
-        self._irq_pulses = 0
-        self._irq_in_break = False
-        now = time.ticks_ms()
-        self._irq_break_start_ms = now
-        self._irq_make_start_ms = time.ticks_add(now, -100)
-        self._irq_last_pulse_ms = time.ticks_add(now, -100)
-        self._shk_irq_cb = self._on_shk_edge
-        self.shk.irq(
-            trigger=Pin.IRQ_FALLING | Pin.IRQ_RISING,
-            handler=self._shk_irq_cb,
-            hard=True
-        )
+
 
     def _on_shk_edge(self, pin):
         if not self.is_offhook or (self.state != _LINE_STATE_DIAL_TONE and self.state != _LINE_STATE_DIALING):
@@ -2089,6 +2113,27 @@ class PBX:
         for l in self.line_list:
             if l.state not in (Line.STATE_IDLE, Line.STATE_CONNECTED):
                 return False
+        return True
+
+    def is_safe_for_periodic_gc(self):
+        """定期GC・空きRAM監視GCを安全に実行できる状態ならTrue（単方向STREAM再生中を許容）"""
+        if self.is_quiet_for_gc():
+            return True
+        if not audio_worker.is_safe_for_stream_gc():
+            return False
+        for l in self.line_list:
+            if l.state in (Line.STATE_IDLE, Line.STATE_CONNECTED):
+                continue
+            if l.state == Line.STATE_PLAYING:
+                src = None
+                if l.playing_vext:
+                    vcfg = self.virtual_exts.get(l.playing_vext)
+                    src = vcfg["file"] if vcfg else None
+                elif l.playing_source:
+                    src = l.playing_source
+                if src and audio_worker.is_stream_spec(src) and not audio_worker.is_duplex_spec(src):
+                    continue
+            return False
         return True
 
     def can_run_gc(self):
@@ -3546,7 +3591,7 @@ for ext in sorted(pbx.virtual_exts.keys()):
     vcfg = pbx.virtual_exts[ext]
     print(f"[CONFIG] Virtual Ext {ext} -> File: {vcfg['file']}, Mode: {'LOOP' if vcfg['loop'] else 'ONCE'}")
 
-# ヒープが綺麗なうちに digit WAV (~26KB) を連続確保しておく
+# digit WAV (~26KB) を連続確保しておく
 audio_worker.preload_digits()
 gc.collect()
 
@@ -3624,8 +3669,8 @@ try:
             if prev_skip_net and not skip_net:
                 pbx.try_gc(now, allow_ringing_off=True)
 
-            # 全回線が待機中・通話中のみのときだけ定期GC / 空きRAM監視を行う
-            elif gc_elapsed >= GC_MIN_INTERVAL_MS and pbx.is_quiet_for_gc():
+            # 待機中・通話中、または単方向STREAM定常再生中のみ定期GC / 空きRAM監視を行う
+            elif gc_elapsed >= GC_MIN_INTERVAL_MS and pbx.is_safe_for_periodic_gc():
                 if gc_elapsed >= GC_PERIODIC_INTERVAL_MS:
                     pbx.run_gc()
                 elif time.ticks_diff(now, last_mem_check_ms) >= 1000:

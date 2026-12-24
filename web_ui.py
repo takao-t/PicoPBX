@@ -65,7 +65,7 @@ _DUPLEX_HIGH       = const(1536)  # 192ms
 _DUPLEX_MAX_LEVEL  = const(3072)  # 384ms
 _DUPLEX_FADE_LEN   = const(32)    # 4ms
 
-_STREAM_PREALLOC_RINGS = const(4)       # 起動時に事前確保する16KBリングバッファ数
+_STREAM_PREALLOC_RINGS = const(4)       # 起動時に事前確保する16KBリングバッファ数(これ以上必要な場合はオンデマンド)
 
 # ACL モード定数 (mgmt_if.py と共有するため MicroPython const 公開規則に従い先頭 _ なし)
 ACL_DENY_ALL = const(0)
@@ -1098,6 +1098,13 @@ class WebUI:
         self.poller = select.poll()
         self.clients = []
         self._upload_client = None
+
+        self._storage_cache = None
+        try:
+            self._storage_cache = _get_storage_bytes()
+        except OSError:
+            pass
+
         self.ip = None
         self.pending_reboot = False
 
@@ -1215,6 +1222,16 @@ class WebUI:
 
     def _is_flash_busy(self):
         return self._upload_client is not None or not self.pbx.is_quiet_for_gc()
+
+    def _get_storage_bytes(self, force=False):
+        """空き容量・総容量を返す。PBXビジー中（音声再生中等）はFlash走査を避けキャッシュを返す"""
+        if force or self._storage_cache is None or not self._is_flash_busy():
+            try:
+                self._storage_cache = _get_storage_bytes()
+            except OSError:
+                if self._storage_cache is None:
+                    return 0, 0
+        return self._storage_cache
 
     def _format_url(self):
         return f"http://{self.ip}/" if self.port == 80 else f"http://{self.ip}:{self.port}/"
@@ -1571,21 +1588,34 @@ class WebUI:
                         self._remove_client(client)
                         break
                     if ev & select.POLLIN:
-                        if phase == _PHASE_RECV:
-                            self._handle_recv(client, now)
-                            if client.phase != _PHASE_RECV:
+                        try:
+                            if phase == _PHASE_RECV:
+                                self._handle_recv(client, now)
+                                if client.phase != _PHASE_RECV:
+                                    break
+                            else:
+                                self._handle_upload_recv(client, now)
                                 break
-                        else:
-                            self._handle_upload_recv(client, now)
+                        except Exception as e:
+                            _log(f"[WEB] Client recv/dispatch error: {e}")
+                            self._remove_client(client)
                             break
 
-        # 送信処理とタイムアウト監視（list複製なしの逆順ループ）
+        # 管理I/F更新・送信処理とタイムアウト監視（list複製なしの逆順ループ）
         if self.mgmt:
-            self.mgmt.update()
+            try:
+                self.mgmt.update()
+            except Exception as e:
+                _log(f"[MGMT] Update error: {e}")
         for i in range(len(self.clients) - 1, -1, -1):
             client = self.clients[i]
             if client.phase == _PHASE_SEND:
-                self._handle_send(client, now)
+                try:
+                    self._handle_send(client, now)
+                except Exception as e:
+                    _log(f"[WEB] Client send error: {e}")
+                    self._remove_client(client)
+                    continue
             if client.phase != _PHASE_CLOSED:
                 if time.ticks_diff(now, client.last_active_ms) > client.timeout_ms:
                     self._remove_client(client)
@@ -1722,7 +1752,7 @@ class WebUI:
             self._abort_upload(client, "File too small or missing Content-Length.", "400 Bad Request")
             return
 
-        free_bytes, _ = _get_storage_bytes()
+        free_bytes, _ = self._get_storage_bytes(force=True)
         if total + _STORAGE_MARGIN_BYTES > free_bytes:
             self._abort_upload(
                 client,
@@ -2039,7 +2069,7 @@ class WebUI:
             return True
 
         if path == "/api/wavs/list":
-            free_b, total_b = _get_storage_bytes()
+            free_b, total_b = self._get_storage_bytes()
             files = []
             for fname in _list_wav_files():
                 try:
