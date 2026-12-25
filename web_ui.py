@@ -65,7 +65,7 @@ _DUPLEX_HIGH       = const(1536)  # 192ms
 _DUPLEX_MAX_LEVEL  = const(3072)  # 384ms
 _DUPLEX_FADE_LEN   = const(32)    # 4ms
 
-_STREAM_PREALLOC_RINGS = const(4)       # 起動時に事前確保する16KBリングバッファ数(これ以上必要な場合はオンデマンド)
+_STREAM_PREALLOC_RINGS = const(2)       # 起動時に事前確保する16KBリングバッファ数(これ以上必要な場合はオンデマンド)
 
 # ACL モード定数 (mgmt_if.py と共有するため MicroPython const 公開規則に従い先頭 _ なし)
 ACL_DENY_ALL = const(0)

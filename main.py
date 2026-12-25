@@ -2969,9 +2969,8 @@ def set_smps_pwm_mode():
         Pin(23, Pin.OUT, value=1)  # 非W機フォールバック
 
 #
-# 起動
-print("[PBX] starting...")
-
+#  PBX 起動
+#
 _rc = machine.reset_cause()
 _rc_name = {
     machine.PWRON_RESET: "PWRON_RESET (電源投入/瞬断)",
@@ -3013,10 +3012,8 @@ try:
 except ImportError:
     print("[PBX] console module not found. Running headless.")
 
-# 2. Web UI 連携時
-#if web_ui and console:
-#    console.web_ui = web_ui
-#    web_ui.console = console
+# リセットした場合の要因表示
+print(f"[PBX] Reset cause: {_rc_name}")
 
 time.sleep(1)
 
@@ -3095,6 +3092,8 @@ pbx.last_gc_ms = next_tick
 onboard_led.value(1)
 
 last_mem_check_ms = next_tick
+
+gc.collect()
 
 try:
     while True:
