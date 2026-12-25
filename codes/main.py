@@ -335,6 +335,8 @@ _IS_RP2350 = "RP2350" in os.uname().machine
 _PWM_BASE = 0x400A8000 if _IS_RP2350 else 0x40050000
 _TIMERAWL_ADDR = 0x400B0028 if _IS_RP2350 else 0x40054028
 _ADC_BASE = 0x400A0000 if _IS_RP2350 else 0x4004C000
+# WDTハードウェアレジスタアドレス
+_WDT_CTRL_ADDR = 0x400D8000 if _IS_RP2350 else 0x40058000
 
 # AudioWorker 定数
 AUDIO_MAX_CH       = const(4)
@@ -413,6 +415,11 @@ _F_ADC_RD      = const(36)  # [36..39] Core 0 読み出しスロット番号 (0.
 _F_ADC_RUNNING = const(40)  # [40..43] Core 1 -> Core 0 稼働中通知
 _F_TONE_MODE   = const(44)  # [44..47] 0=PCM / 1=DIAL / 2=BUSY / 3=RBT
 
+# --- オーバーライドトーン用拡張領域 (ctrl: 64..79 / flags: 48..55) ---
+_C_OV_BASE     = const(64)  # 各ch 4ワード: [0]=sine_idx, [1]=cad_idx, [2]=mod_idx, [3]=rem_samples
+_F_OV_TONE     = const(48)  # [48..51] 0=OFF / 1=DIAL / 2=BUSY / 3=RBT
+_F_OV_OWNED    = const(52)  # [52..55] 1=IDLEからオーバーライド用にPWM起動 / 0=既存再生へ相乗り
+
 @micropython.viper
 def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # type:ignore
     """Core 1 で全4chのPWM再生と最大3chのADCキャプチャを 8kHz (125us) 同期駆動する"""
@@ -441,6 +448,9 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
             cc_shift: int = ctrl[base + 1]
             cc_mask: int = ctrl[base + 2]
             cancel: int = int(flags[_F_CANCEL + ch])
+            ov_tm: int = int(flags[_F_OV_TONE + ch])
+            t_mode: int = 0
+            t_use_ov: int = 0
 
             if cancel != 0 and st != _ST_RAMP_DOWN:
                 ctrl[base + 5] = ctrl[base + 3]
@@ -454,7 +464,7 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
                     ctrl[base + 3] = center_cc
                     ctrl[base + 4] = ramp_len
                     reg[0] = (reg[0] & cc_mask) | (center_cc << cc_shift)
-                    if flags[_F_TONE_MODE + ch] != _TONE_NONE:
+                    if flags[_F_TONE_MODE + ch] != _TONE_NONE or ov_tm != _TONE_NONE:
                         flags[_F_STATE + ch] = _ST_TONE
                     else:
                         flags[_F_STATE + ch] = _ST_PLAY
@@ -465,66 +475,19 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
                     reg[0] = (reg[0] & cc_mask) | (cc_val << cc_shift)
 
             elif st == _ST_TONE:
-                tm: int = int(flags[_F_TONE_MODE + ch])
-                sine_off: int = _T_SINE400_OFF + ch * _SINE400_LEN
-                cc_val: int = center_cc
-
-                if tm == _TONE_DIAL:
-                    idx: int = ctrl[base + 7]
-                    cc_val = int(tables[sine_off + idx])
-                    idx += 1
-                    if idx >= _SINE400_LEN:
-                        idx = 0
-                    ctrl[base + 7] = idx
-
-                elif tm == _TONE_BUSY:
-                    cad: int = ctrl[base + 5]
-                    if cad < 4000:
-                        idx: int = ctrl[base + 7]
-                        cc_val = int(tables[sine_off + idx])
-                        if cad < 64:
-                            diff: int = cc_val - center_cc
-                            cc_val = center_cc + ((diff * int(tables[256 + cad * 10])) >> 14)
-                        elif cad >= 3936:
-                            diff: int = cc_val - center_cc
-                            cc_val = center_cc + ((diff * int(tables[256 + (4000 - cad) * 10])) >> 14)
-                        idx += 1
-                        if idx >= _SINE400_LEN:
-                            idx = 0
-                        ctrl[base + 7] = idx
-                    else:
-                        ctrl[base + 7] = 0
-                    cad += 1
-                    if cad >= 8000:
-                        cad = 0
-                    ctrl[base + 5] = cad
-
+                if ov_tm != _TONE_NONE:
+                    t_mode = ov_tm
+                    t_use_ov = 1
                 else:
-                    # _TONE_RBT
-                    cad: int = ctrl[base + 5]
-                    if cad < 8000:
-                        idx: int = ctrl[base + 7]
-                        midx: int = ctrl[base + 6]
-                        diff: int = int(tables[sine_off + idx]) - center_cc
-                        cc_val = center_cc + ((diff * int(tables[_T_MOD16_OFF + midx])) >> 14)
-                        idx += 1
-                        if idx >= _SINE400_LEN:
-                            idx = 0
-                        ctrl[base + 7] = idx
-                        midx += 1
-                        if midx >= _MOD16_LEN:
-                            midx = 0
-                        ctrl[base + 6] = midx
+                    tm: int = int(flags[_F_TONE_MODE + ch])
+                    if tm != _TONE_NONE:
+                        t_mode = tm
                     else:
-                        ctrl[base + 7] = 0
-                        ctrl[base + 6] = 0
-                    cad += 1
-                    if cad >= 24000:
-                        cad = 0
-                    ctrl[base + 5] = cad
-
-                ctrl[base + 3] = cc_val
-                reg[0] = (reg[0] & cc_mask) | (cc_val << cc_shift)
+                        # IDLE から起動したオーバーライドトーンが終了 → フェードアウト
+                        ctrl[base + 5] = ctrl[base + 3]
+                        ctrl[base + 4] = 0
+                        ctrl[base + 6] = 4
+                        flags[_F_STATE + ch] = _ST_RAMP_DOWN
 
             elif st == _ST_PLAY:
                 s: int = int(flags[_F_READ_SLOT + ch])
@@ -532,10 +495,14 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
                 if flags[_F_SLOT_READY + slot_i] != 0:
                     flags[_F_UNDERRUN + ch] = 0
                     idx: int = ctrl[base + 7]
-                    sample: int = int(pcm[slot_i * chunk_size + idx])
-                    cc_val: int = int(tables[_T_PCM_LUT_OFF + (ch << 8) + sample])
-                    ctrl[base + 3] = cc_val
-                    reg[0] = (reg[0] & cc_mask) | (cc_val << cc_shift)
+                    if ov_tm != _TONE_NONE:
+                        t_mode = ov_tm
+                        t_use_ov = 1
+                    else:
+                        sample: int = int(pcm[slot_i * chunk_size + idx])
+                        cc_val: int = int(tables[_T_PCM_LUT_OFF + (ch << 8) + sample])
+                        ctrl[base + 3] = cc_val
+                        reg[0] = (reg[0] & cc_mask) | (cc_val << cc_shift)
                     idx += 1
                     if idx >= ctrl[_C_SLOT_LEN + slot_i]:
                         ctrl[base + 7] = 0
@@ -553,7 +520,10 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
                         if flags[_F_UNDERRUN + ch] == 0:
                             flags[_F_UNDERRUN + ch] = 1
                             ctrl[_C_UNDERRUN] = ctrl[_C_UNDERRUN] + 1
-                        if ctrl[base + 3] != center_cc:
+                        if ov_tm != _TONE_NONE:
+                            t_mode = ov_tm
+                            t_use_ov = 1
+                        elif ctrl[base + 3] != center_cc:
                             ctrl[base + 3] = center_cc
                             reg[0] = (reg[0] & cc_mask) | (center_cc << cc_shift)
 
@@ -572,6 +542,86 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
                     cc_val: int = (ctrl[base + 5] * int(tables[256 + ramp_len - pos])) >> 14
                     ctrl[base + 3] = cc_val
                     reg[0] = (reg[0] & cc_mask) | (cc_val << cc_shift)
+
+            # --- 共通トーン生成ブロック (通常トーン / オーバーライドトーン兼用) ---
+            if t_mode != 0:
+                if t_use_ov != 0:
+                    ov_base: int = _C_OV_BASE + (ch << 2)
+                    i_s: int = ov_base
+                    i_c: int = ov_base + 1
+                    i_m: int = ov_base + 2
+                else:
+                    i_s: int = base + 7
+                    i_c: int = base + 5
+                    i_m: int = base + 6
+
+                sine_off: int = _T_SINE400_OFF + ch * _SINE400_LEN
+                cc_val: int = center_cc
+
+                if t_mode == _TONE_DIAL:
+                    idx: int = ctrl[i_s]
+                    cc_val = int(tables[sine_off + idx])
+                    idx += 1
+                    if idx >= _SINE400_LEN:
+                        idx = 0
+                    ctrl[i_s] = idx
+
+                elif t_mode == _TONE_BUSY:
+                    cad: int = ctrl[i_c]
+                    if cad < 4000:
+                        idx: int = ctrl[i_s]
+                        cc_val = int(tables[sine_off + idx])
+                        if cad < 64:
+                            diff: int = cc_val - center_cc
+                            cc_val = center_cc + ((diff * int(tables[256 + cad * 10])) >> 14)
+                        elif cad >= 3936:
+                            diff: int = cc_val - center_cc
+                            cc_val = center_cc + ((diff * int(tables[256 + (4000 - cad) * 10])) >> 14)
+                        idx += 1
+                        if idx >= _SINE400_LEN:
+                            idx = 0
+                        ctrl[i_s] = idx
+                    else:
+                        ctrl[i_s] = 0
+                    cad += 1
+                    if cad >= 8000:
+                        cad = 0
+                    ctrl[i_c] = cad
+
+                else:
+                    # _TONE_RBT
+                    cad: int = ctrl[i_c]
+                    if cad < 8000:
+                        idx: int = ctrl[i_s]
+                        midx: int = ctrl[i_m]
+                        diff: int = int(tables[sine_off + idx]) - center_cc
+                        cc_val = center_cc + ((diff * int(tables[_T_MOD16_OFF + midx])) >> 14)
+                        idx += 1
+                        if idx >= _SINE400_LEN:
+                            idx = 0
+                        ctrl[i_s] = idx
+                        midx += 1
+                        if midx >= _MOD16_LEN:
+                            midx = 0
+                        ctrl[i_m] = midx
+                    else:
+                        ctrl[i_s] = 0
+                        ctrl[i_m] = 0
+                    cad += 1
+                    if cad >= 24000:
+                        cad = 0
+                    ctrl[i_c] = cad
+
+                ctrl[base + 3] = cc_val
+                reg[0] = (reg[0] & cc_mask) | (cc_val << cc_shift)
+
+                if t_use_ov != 0:
+                    rem: int = ctrl[ov_base + 3]
+                    if rem > 0:
+                        rem -= 1
+                        ctrl[ov_base + 3] = rem
+                        if rem == 0:
+                            flags[_F_OV_TONE + ch] = _TONE_NONE
 
         # --- (2) ADC サンプリング処理 (Line 1=ch0, Line 2=ch1, Line 3=ch2) ---
         for ach in range(3):
@@ -825,7 +875,7 @@ class AudioWorker:
 
         # Core 0 / Core 1 共有の固定配列 (ADC 領域込みで拡張)
         adc_buf_off = AUDIO_MAX_CH * 2 * chunk_size
-        self._ctrl = array("I", [0] * 64)
+        self._ctrl = array("I", [0] * 80)
         self._ctrl[_C_TIMER_ADDR] = _TIMERAWL_ADDR
         self._ctrl[_C_CHUNK_SIZE] = chunk_size
         self._ctrl[_C_PERIOD_US] = 125
@@ -837,7 +887,7 @@ class AudioWorker:
             self._ctrl[_C_ADC_AIN + ach] = ach
             self._ctrl[_C_ADC_GAIN + ach] = ADC_GAIN_Q4
 
-        self._flags = bytearray(48)
+        self._flags = bytearray(56)
 
         self._pcm = bytearray(adc_buf_off + ADC_MAX_CH * ADC_NUM_SLOTS * ADC_PKT_SIZE)
         self._pcm_mv = memoryview(self._pcm)
@@ -940,6 +990,10 @@ class AudioWorker:
         self.running = False
         self.thread_alive = False
 
+        self._ch_ov_tone = [None] * AUDIO_MAX_CH   # 鳴動中のトーン名 ("dt"/"bt"/"rbt" または None)
+        self._ch_ov_line = [None] * AUDIO_MAX_CH   # 対象 Line オブジェクト
+        self.on_tone_end = None                    # コールバック: fn(line, tone_name, reason)
+
     # ストリームプロバイダ登録・判定ヘルパー
     def set_stream_provider(self, provider):
         self.stream_provider = provider
@@ -959,6 +1013,18 @@ class AudioWorker:
         """起動時に1回だけ、125kHz固定PWMの実測TOP値からLUTを構築する"""
         _, top_addr, _, _ = self._resolve_pwm_regs(line)
         self._ensure_lut(top_addr)
+
+    def _notify_ov_tone_end(self, ch, reason):
+        """オーバーライドトーン終了をクリアしてコールバックへ通知する (Core 0専用)"""
+        tone_name = self._ch_ov_tone[ch]
+        line = self._ch_ov_line[ch]
+        self._ch_ov_tone[ch] = None
+        self._ch_ov_line[ch] = None
+        if tone_name is not None and line is not None and self.on_tone_end is not None:
+            try:
+                self.on_tone_end(line, tone_name, reason)
+            except Exception as e:
+                print(f"[AUDIO] tone_end callback error: {e}")
 
     @property
     def adc_overrun_count(self):
@@ -1382,14 +1448,14 @@ class AudioWorker:
         return written, is_eof
 
     def _finalize_channel(self, ch, notify_completed=True):
-        """Core 1 側で終了したチャンネルの PWM 出力を停止し IDLE 化する"""
         self._close_ch_stream(ch)
         line = self._ch_line[ch]
         was_cancelled = self._ch_cancelled[ch]
+        was_ov_owned = (self._flags[_F_OV_OWNED + ch] != 0)
 
         if line is not None:
             line.tone_pwm.duty_u16(0)
-            if notify_completed and not was_cancelled and self.running:
+            if notify_completed and not was_cancelled and not was_ov_owned and self.running:
                 self.completed_lines.add(line.line_id)
 
         self._ch_line[ch] = None
@@ -1401,7 +1467,13 @@ class AudioWorker:
         self._flags[_F_SLOT_READY + (ch << 1) + 1] = 0
         self._flags[_F_UNDERRUN + ch] = 0
         self._flags[_F_TONE_MODE + ch] = _TONE_NONE
+        was_ov_running = (self._flags[_F_OV_TONE + ch] != _TONE_NONE)
+        self._flags[_F_OV_TONE + ch] = _TONE_NONE
+        self._flags[_F_OV_OWNED + ch] = 0
+        self._ctrl[_C_OV_BASE + (ch << 2) + 3] = 0
         self._flags[_F_STATE + ch] = _ST_IDLE
+        if self._ch_ov_tone[ch] is not None:
+            self._notify_ov_tone_end(ch, "cancelled" if was_ov_running else "completed")
 
     def _active_count(self):
         cnt = 0
@@ -1464,6 +1536,11 @@ class AudioWorker:
         2. 再生中チャンネルの空きスロットをラウンドロビンで最大1スロット補充する。
         3. 同時再生数に空きがあれば保留キューから最大1件を開始する。
         """
+        # --- (0) オーバーライドトーンの自動停止検知 ---
+        for ch in range(AUDIO_MAX_CH):
+            if self._ch_ov_tone[ch] is not None and self._flags[_F_OV_TONE + ch] == _TONE_NONE:
+                self._notify_ov_tone_end(ch, "completed")
+
         # --- (A) 完了済みチャンネルの後始末 ---
         for ch in range(AUDIO_MAX_CH):
             if self._flags[_F_STATE + ch] == _ST_FINISHED:
@@ -1526,6 +1603,11 @@ class AudioWorker:
             self.pending_queue = [r for r in self.pending_queue if r["line"] is not line]
 
         ch = self._ch_index(line)
+        self._ctrl[_C_OV_BASE + (ch << 2) + 3] = 0
+        was_ov_running = (self._flags[_F_OV_TONE + ch] != _TONE_NONE)
+        self._flags[_F_OV_TONE + ch] = _TONE_NONE
+        if self._ch_ov_tone[ch] is not None:
+            self._notify_ov_tone_end(ch, "cancelled" if was_ov_running else "completed")
         st = self._flags[_F_STATE + ch]
         if st == _ST_IDLE:
             self._close_ch_stream(ch)
@@ -1583,6 +1665,7 @@ class AudioWorker:
                 and self._flags[_F_UNDERRUN + ch] == 0
                 and self._ch_stream_reader[ch] is not None
                 and not self._ch_is_duplex[ch]
+                and self._flags[_F_OV_TONE + ch] == _TONE_NONE
             ):
                 continue
             return False
@@ -1778,6 +1861,60 @@ class AudioWorker:
                 rd = (rd + 1) & ADC_SLOT_MASK
                 flags[_F_ADC_RD + ch] = rd
                 processed += 1
+
+    def start_override_tone(self, line, tone_mode, duration_ms=0, tone_name="dt"):
+        """現在の再生/通話を維持したままトーンを差し込み出力する (Core 0専用)"""
+        ch = self._ch_index(line)
+        ov_base = _C_OV_BASE + (ch << 2)
+        rem_samples = int(duration_ms) * 8 if duration_ms > 0 else 0
+
+        # カウントダウン停止のうえ、既に鳴動中のオーバーライドトーンがあれば終了通知
+        self._ctrl[ov_base + 3] = 0
+        if self._ch_ov_tone[ch] is not None:
+            was_running = (self._flags[_F_OV_TONE + ch] != _TONE_NONE)
+            self._flags[_F_OV_TONE + ch] = _TONE_NONE
+            self._notify_ov_tone_end(ch, "replaced" if was_running else "completed")
+
+        # 終了直前なら完了を待ってクリーンに開始する
+        if self._flags[_F_STATE + ch] == _ST_RAMP_DOWN and self.thread_alive:
+            t0 = time.ticks_ms()
+            while self._flags[_F_STATE + ch] == _ST_RAMP_DOWN:
+                if time.ticks_diff(time.ticks_ms(), t0) >= 100:
+                    break
+                time.sleep_ms(1)
+        if self._flags[_F_STATE + ch] == _ST_FINISHED:
+            self._finalize_channel(ch, notify_completed=True)
+
+        self._ctrl[ov_base + 0] = 0
+        self._ctrl[ov_base + 1] = 0
+        self._ctrl[ov_base + 2] = 0
+        self._ch_ov_tone[ch] = tone_name
+        self._ch_ov_line[ch] = line
+
+        st = self._flags[_F_STATE + ch]
+        if st == _ST_IDLE:
+            self._setup_pwm_channel(ch, line, param6=0)
+            self._ch_line[ch] = line
+            self._ch_cancelled[ch] = False
+            self._flags[_F_CANCEL + ch] = 0
+            self._flags[_F_EOF + ch] = 0
+            self._flags[_F_TONE_MODE + ch] = _TONE_NONE
+            self._flags[_F_OV_OWNED + ch] = 1
+            self._flags[_F_OV_TONE + ch] = tone_mode
+            self._ctrl[ov_base + 3] = rem_samples
+            self._flags[_F_STATE + ch] = _ST_RAMP_UP
+        else:
+            self._flags[_F_OV_TONE + ch] = tone_mode
+            self._ctrl[ov_base + 3] = rem_samples
+
+    def stop_override_tone(self, line):
+        """オーバーライドトーンを停止し、元の再生または無音へ戻す (Core 0専用)"""
+        ch = self._ch_index(line)
+        self._ctrl[_C_OV_BASE + (ch << 2) + 3] = 0
+        was_running = (self._flags[_F_OV_TONE + ch] != _TONE_NONE)
+        self._flags[_F_OV_TONE + ch] = _TONE_NONE
+        if self._ch_ov_tone[ch] is not None:
+            self._notify_ov_tone_end(ch, "stopped" if was_running else "completed")
 
 # グローバル音声ワーカーインスタンス (max_concurrent=で同時再生可能数を指定)
 audio_worker = AudioWorker(chunk_size=AUDIO_CHUNK_SIZE, max_concurrent=4)
@@ -2072,6 +2209,7 @@ class PBX:
         self.tuning = tuning if isinstance(tuning, dict) else DEFAULT_TUNING.copy()
         self.event_sink = None
         self.last_gc_ms = time.ticks_ms()
+        audio_worker.on_tone_end = self._on_override_tone_end
 
         for line in self.line_list:
             line._pbx = self
@@ -2762,6 +2900,58 @@ class PBX:
         target.set_state(Line.STATE_BUSY if target.is_offhook else Line.STATE_IDLE)
         return True, f"Forced hangup on Ext {target.extension}."
 
+    _MGMT_TONE_MAP = {
+        "dt": _TONE_DIAL, "dial": _TONE_DIAL,
+        "bt": _TONE_BUSY, "busy": _TONE_BUSY,
+        "rbt": _TONE_RBT, "ringback": _TONE_RBT,
+    }
+
+    def control_tone(self, line_id=None, ext=None, tone="dt", duration_ms=0):
+        """管理I/Fから指定回線へオーバーライドトーンを送出・停止する"""
+        target = None
+        if ext is not None:
+            target = self.lines.get(str(ext).strip())
+        elif line_id is not None:
+            try:
+                target = self._get_line_by_id(int(line_id))
+            except (TypeError, ValueError):
+                return False, "Invalid line_id."
+
+        if not target:
+            return False, "Target line/extension not found."
+
+        t_str = str(tone or "").strip().lower()
+        if t_str in ("off", "stop", "none", ""):
+            audio_worker.stop_override_tone(target)
+            return True, f"Stopped override tone on Line-{target.line_id}({target.extension})."
+
+        tone_mode = self._MGMT_TONE_MAP.get(t_str)
+        if tone_mode is None:
+            return False, "Invalid tone (use 'dt', 'bt', 'rbt', or 'stop')."
+
+        if not target.is_offhook:
+            return False, f"Line-{target.line_id}({target.extension}) is on-hook."
+
+        try:
+            dur = int(duration_ms) if duration_ms is not None else 0
+        except (TypeError, ValueError):
+            return False, "duration_ms must be an integer (0 or 50..60000)."
+        if dur < 0 or (0 < dur < 50) or dur > 60000:
+            return False, "duration_ms must be 0 (manual stop) or 50..60000."
+
+        _TONE_CANON = {_TONE_DIAL: "dt", _TONE_BUSY: "bt", _TONE_RBT: "rbt"}
+        audio_worker.start_override_tone(target, tone_mode, dur, tone_name=_TONE_CANON[tone_mode])
+        dur_str = f"{dur}ms" if dur > 0 else "until stop"
+        return True, f"Playing tone '{t_str}' on Line-{target.line_id}({target.extension}) ({dur_str})."
+
+    def _on_override_tone_end(self, line, tone_name, reason):
+        self._emit_event("tone_end", {
+            "line_id": line.line_id,
+            "ext": line.extension,
+            "tone": tone_name,
+            "reason": reason,
+        })
+
 # --- JSON 読み書き共通ヘルパー ---
 def _tmp_filename(filename):
     return "." + filename + ".tmp"
@@ -3144,6 +3334,9 @@ try:
         time.sleep_ms(1)
 
 except KeyboardInterrupt:
+    # 開発時の Ctrl-C / Stop 停止時のみ WDT を解除してリセット・切断を防ぐ
+    if wdt_enabled:
+        mem32[_WDT_CTRL_ADDR] &= ~(1 << 30)
     print("\n=== PBX Shutting down ===")
     for l in pbx.line_list:
         l.stop_all_tones_and_rings()

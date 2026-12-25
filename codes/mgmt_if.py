@@ -649,6 +649,20 @@ class MgmtInterface:
             ok, msg = self.pbx.force_hangup(ext=ext, line_id=line_id)
             self._reply(client, req_id, ok, cmd="hangup", msg=msg)
             return
+        if cmd == "tone":
+            ext = req.get("ext")
+            line_id = req.get("line_id")
+            if ext is None and line_id is None:
+                self._reply(client, req_id, False, cmd="tone", msg="'ext' or 'line_id' is required")
+                return
+            ok, msg = self.pbx.control_tone(
+                line_id=line_id,
+                ext=ext,
+                tone=req.get("tone", "dt"),
+                duration_ms=req.get("duration_ms", 0),
+            )
+            self._reply(client, req_id, ok, cmd="tone", msg=msg)
+            return
 
         self._reply(client, req_id, False, cmd=cmd or None, msg=f"Unknown command: '{cmd}'")
 

@@ -99,12 +99,12 @@ SLIC4のVout側にコンデンサと抵抗の謎の回路が付いています�
 |R1,R10,R11,R14,R16|5|39k|1/6W|
 |R2,R9,R12,R13,R15|5|22k|1/6W|
 |R3,R4,R5,R6|4|33k|1/6W|
-|R7,R19,R20,R36,R46|5|100k|1/6W|
+|R7,R19,R20,R36|4|100k|1/6W|
 |R17,R31,R37,R38,R39,R40,R41,R42|8|2.2k|1/6W LED電流制限|
 |R22,R24,R27,R29,R30,R32,R33,R34,R47,R48,R49,R50|12|10k|1/6W|
 |R23,R25,R26,R28|4|4.7k|1/6W|
 |R8,R18,R21,R35|4|2.7k|1/6W|
-|R23,R25,R26,R28|4|27k|1/6W|
+|R43,R44,R45,R46|4|27k|1/6W|
 |U1,U2,U3,U4|4|AG1171S|SLICモジュール|
 |U5|1|4094|シフトレジスタ|
 |U6,U7,U8|3|4066|アナログスイッチ|
@@ -524,34 +524,47 @@ JSON
 - イベント（PBX → Client）: {"event": "<イベント名>", ...}
 
 ### コマンドリファレンス（Client → PBX）
-|コマンド|目的|パラメータ（* は必須）|レスポンス・挙動の要点|
-|-----|-----|-----|-----|
-|auth|認証*|token (string)|成功時 ok: true。失敗時は切断。|
-|pong|Keepalive|応答なし|レスポンスは返らない|アイドルタイマー更新用。|
-|ping|疎通確認|なし|{"ok": true, "cmd": "ping", "pong": true} を返す。|
-|subscribe|イベント購読フィルタ|events (string[] "*")|初期状態は全受信。配列で絞り込み、"*"・["*"]・省略で全受信に復帰。|
-|stat|現在の状態取得|なし|status（稼働時間、空きRAM、各回線状態、仮想内線一覧）と streams（稼働中UDPポートの統計）を返す。|
-|stream_eof|UDP ストリーム正常終了通知|*port (int)|音声送出完了後に送信。残バッファ再生後に回線を自動終了させる。|
-|ring_play|システム着信・再生|*ext (string), *source (string), timeout (int, 既定30, 1..120), loop (bool, 既定false), call_id (string, 自動採番)|IDLE かつオンフック中の物理内線を鳴動し、応答後に source を再生。レスポンスに call_id が含まれる。|
-|originate|Click-to-Call（代理発信）|*from (string), *to (string), timeout (int, 既定20, 1..120), call_id (string, 自動採番)|IDLE の物理内線 from を鳴動し、応答後に物理/仮想内線 to へ自動ダイヤル。レスポンスに call_id が含まれる。|
-|hangup|鳴動キャンセル・強制切断|ext (string) または line_id (int)|システム着信中なら IDLE に戻し call_result (cancelled) を発火。通話/再生中なら切断（通話相手も解放）。|
 
-- ring_play の source 指定形式
-  - WAV ファイル: "alarm.wav"
-  - UDP ストリーム: "STREAM:5001"（loop 指定は無効）
-  - 登録済み仮想内線: "303"
-  - 数字読み上げ: "DIGITS:1234"（最大 8 桁
+| コマンド | 目的 | パラメータ（`*` は必須） | レスポンス・挙動の要点 |
+| --- | --- | --- | --- |
+| `auth` | 認証 | `*token` (string) | 成功時 `ok: true`。失敗時は切断。 |
+| `pong` | Keepalive 応答 | なし | レスポンスは返らない。アイドルタイマー更新用。 |
+| `ping` | 疎通確認 | なし | `{"ok": true, "cmd": "ping", "pong": true}` を返す。 |
+| `subscribe` | イベント購読フィルタ | `events` (string[] / `"*"`) | 初期状態は全受信。配列で絞り込み、`"*"`・`["*"]`・省略で全受信に復帰。 |
+| `stat` | 現在の状態取得 | なし | `status`（稼働時間、空きRAM、各回線状態、仮想内線一覧）と `streams`（稼働中UDPポートの統計）を返す。 |
+| `stream_eof` | UDP ストリーム正常終了通知 | `*port` (int) | 音声送出完了後に送信。残バッファ再生後に回線を自動終了させる。 |
+| `ring_play` | システム着信・再生 | `*ext` (string), `*source` (string), `timeout` (int, 既定30, 1..120), `loop` (bool, 既定false), `call_id` (string, 自動採番) | IDLE かつオンフック中の物理内線を鳴動し、応答後に `source` を再生。レスポンスに `call_id` が含まれる。 |
+| `originate` | Click-to-Call（代理発信） | `*from` (string), `*to` (string), `timeout` (int, 既定20, 1..120), `call_id` (string, 自動採番) | IDLE の物理内線 `from` を鳴動し、応答後に物理/仮想内線 `to` へ自動ダイヤル。レスポンスに `call_id` が含まれる。 |
+| `hangup` | 鳴動キャンセル・強制切断 | `ext` (string) または `line_id` (int) | システム着信中なら IDLE に戻し `call_result` (`cancelled`) を発火。通話/再生中なら切断（通話相手も解放）。 |
+| `tone` | オーバーライドトーン送出・停止 | `ext` (string) または `line_id` (int), `tone` (string, 既定 `"dt"`), `duration_ms` (int, 既定 `0`, `0` または `50..60000`) | オフフック中の回線に対し、既存の再生（WAV/TCID/STREAM/DUPLEX）や通話を維持したままトーンを差し込み出力。停止後は元の再生/通話へ復帰（オンフック中はエラー）。 |
+
+- `ring_play` の `source` 指定形式
+  - WAV ファイル: `"alarm.wav"`
+  - UDP ストリーム: `"STREAM:5001"`（`loop` 指定は無効）
+  - 登録済み仮想内線: `"303"`
+  - 数字読み上げ: `"DIGITS:1234"`（最大 8 桁）
+
+- `tone` のパラメータ仕様
+  - `tone` の指定値
+    - 発信音（400Hz 連続）: `"dt"` / `"dial"`
+    - 話中音（400Hz 0.5s ON / 0.5s OFF）: `"bt"` / `"busy"`
+    - 呼出音（400Hz × 16Hz AM, 1s ON / 2s OFF）: `"rbt"` / `"ringback"`
+    - 停止: `"stop"` / `"off"` / `"none"` / `""`
+  - `duration_ms`: `0` は明示停止まで継続、`50..60000` は指定ミリ秒経過後に自動停止。
+  - 再生中の扱い: WAV / TCID / STREAM / DUPLEX 再生中は裏で再生が進行し続け（ミュート扱い）、トーン停止後に現在位置へ復帰（DUPLEX の上り送信は継続）。
 
 ### イベントリファレンス（PBX → Client）
-|イベント名|発火タイミング|主なペイロードとクライアント側の利用ポイント|
-|-----|-----|-----|
-|hello|TCP 接続直後|version, auth_required。認証要否の判定に使う。|
-|ping|30 秒無通信ごと|なし。|受信したら {"cmd": "pong"} を返す。|
-|line_state|回線状態の変化時|line_id, ext, prev_state, state, offhook。状態は IDLE, DIAL_TONE, DIALING, CALLING, RINGING, CONNECTED, BUSY, TCID, PLAYING の 9 種。|
-dial|ダイヤル確定時|line_id, ext, number, target_type ("virtual" / "physical" / "invalid")。|未登録番号でも通知される。|
-|stream_open|UDP リスナー開始時|port, listeners, first (bool), line_id, ext, vext (直接指定時は null), call_id (ring_play 経由時のみ)。first: true を音声配信の開始トリガーに使う。|
-|stream_close|UDP リスナー終了時|port, listeners, last (bool), line_id, ext, vext。オンフック、EOF 完了、hangup 等で発火。last: true を配信停止トリガーに使う。|
-|call_result|ring_play / originate 結果確定時|call_id, type ("play" / "call"), line_id, ext, source (または target), result ("answered" / "no_answer" / "cancelled")。|
+
+| イベント名 | 発火タイミング | 主なペイロードとクライアント側の利用ポイント |
+| --- | --- | --- |
+| `hello` | TCP 接続直後 | `version`, `auth_required`。認証要否の判定に使う。 |
+| `ping` | 30 秒無通信ごと | なし。受信したら `{"cmd": "pong"}` を返す。 |
+| `line_state` | 回線状態の変化時 | `line_id`, `ext`, `prev_state`, `state`, `offhook`。状態は `IDLE`, `DIAL_TONE`, `DIALING`, `CALLING`, `RINGING`, `CONNECTED`, `BUSY`, `TCID`, `PLAYING` の 9 種。 |
+| `dial` | ダイヤル確定時 | `line_id`, `ext`, `number`, `target_type` (`"virtual"` / `"physical"` / `"invalid"`)。未登録番号でも通知される。 |
+| `stream_open` | UDP リスナー開始時 | `port`, `listeners`, `first` (bool), `line_id`, `ext`, `vext` (直接指定時は `null`), `call_id` (`ring_play` 経由時のみ)。`first: true` を音声配信の開始トリガーに使う。 |
+| `stream_close` | UDP リスナー終了時 | `port`, `listeners`, `last` (bool), `line_id`, `ext`, `vext`。オンフック、EOF 完了、`hangup` 等で発火。`last: true` を配信停止トリガーに使う。 |
+| `call_result` | `ring_play` / `originate` 結果確定時 | `call_id`, `type` (`"play"` / `"call"`), `line_id`, `ext`, `source` (または `target`), `result` (`"answered"` / `"no_answer"` / `"cancelled"`)。 |
+| `tone_end` | オーバーライドトーン終了時 | `line_id`, `ext`, `tone` (`"dt"` / `"bt"` / `"rbt"`), `reason` (`"completed"` / `"stopped"` / `"cancelled"` / `"replaced"`)。時間指定の完了、明示停止、オンフック・状態遷移・元音声終了による中断、別トーンでの上書き時に発火。 |
 
 ### UDP 音声ストリーム送出の仕様
 クライアント（または連携サーバー）から PBX へ音声を流し込む際の仕様です。
