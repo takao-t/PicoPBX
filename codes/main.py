@@ -2976,7 +2976,6 @@ _rc_name = {
     machine.PWRON_RESET: "PWRON_RESET (電源投入/瞬断)",
     machine.WDT_RESET:   "WDT_RESET (ウォッチドッグ)",
 }.get(_rc, f"UNKNOWN({_rc})")
-print(f"[PBX] Reset cause: {_rc_name}")
 
 # --- メインセットアップ ---
 ext_config = load_config()
