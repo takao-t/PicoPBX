@@ -13,7 +13,7 @@ import struct
 import math
 import machine
 
-VERSION = "1.5.3"
+VERSION = "1.6.0"
 START_TIME = time.time()
 
 # デフォルトの回線設定
@@ -3163,8 +3163,8 @@ def set_smps_pwm_mode():
 #
 _rc = machine.reset_cause()
 _rc_name = {
-    machine.PWRON_RESET: "PWRON_RESET (電源投入/瞬断)",
-    machine.WDT_RESET:   "WDT_RESET (ウォッチドッグ)",
+    machine.PWRON_RESET: "PWRON_RESET",
+    machine.WDT_RESET:   "WDT_RESET",
 }.get(_rc, f"UNKNOWN({_rc})")
 
 # --- メインセットアップ ---
