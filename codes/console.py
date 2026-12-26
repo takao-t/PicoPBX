@@ -620,7 +620,8 @@ class Console:
             if r["pkts"] > 0:
                 print(
                     f" Line {r['line_id']} [{st:<18}] gain={r['gain']:.2f}x | "
-                    f"avg={r['avg']:5.1f} cur={r['cmin']:3d}..{r['cmax']:<3d} "
+                    f"avg={r['avg']:5.1f} mad={r['mad']:4.1f} gate={r['gate']:<4} "
+                    f"cur={r['cmin']:3d}..{r['cmax']:<3d} "
                     f"peak={r['pmin']:3d}..{r['pmax']:<3d} clips={r['clips']} (pkts={r['pkts']})"
                 )
             else:

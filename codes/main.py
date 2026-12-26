@@ -79,6 +79,10 @@ _TUNING_DEFS = (
     ("dtmf_release_frames", "int",   1,   8,      2,    "DTMF release frames (x16ms)"),
     ("duplex_preroll_ms",   "int",   64,  512,    128,  "DUPLEX RX preroll (ms)"),
     ("duplex_target_ms",    "int",   64,  512,    128,  "DUPLEX RX target buffer (ms)"),
+    ("adc_gate_l1",         "float", 0.0, 40.0,   0.5,  "Line 1 DUPLEX noise gate MAD (0=OFF)"),
+    ("adc_gate_l2",         "float", 0.0, 40.0,   0.5,  "Line 2 DUPLEX noise gate MAD (0=OFF)"),
+    ("adc_gate_l3",         "float", 0.0, 40.0,   0.5,  "Line 3 DUPLEX noise gate MAD (0=OFF)"),
+    ("adc_gate_hold_ms",    "int",   0,   1000,   256,  "DUPLEX noise gate hold time (ms)"),
 )
 
 _TUNING_ORDER = tuple(d[0] for d in _TUNING_DEFS)
@@ -420,6 +424,10 @@ _C_OV_BASE     = const(64)  # 各ch 4ワード: [0]=sine_idx, [1]=cad_idx, [2]=m
 _F_OV_TONE     = const(48)  # [48..51] 0=OFF / 1=DIAL / 2=BUSY / 3=RBT
 _F_OV_OWNED    = const(52)  # [52..55] 1=IDLEからオーバーライド用にPWM起動 / 0=既存再生へ相乗り
 
+# --- DUPLEX DCブロッカー状態用拡張領域 (ctrl: 80..83) ---
+_C_ADC_DC      = const(80)          # [80..82] 各ADC chのDC推定値 (Q8固定小数点)
+_ADC_DC_UNINIT = const(0x10000000)  # 未初期化マーク (MicroPython small int 範囲内)
+
 @micropython.viper
 def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # type:ignore
     """Core 1 で全4chのPWM再生と最大3chのADCキャプチャを 8kHz (125us) 同期駆動する"""
@@ -625,22 +633,49 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
 
         # --- (2) ADC サンプリング処理 (Line 1=ch0, Line 2=ch1, Line 3=ch2) ---
         for ach in range(3):
-            if flags[_F_ADC_ENABLE + ach] != 0:
+            adc_mode: int = int(flags[_F_ADC_ENABLE + ach])
+            if adc_mode != 0:
                 active = 1
                 flags[_F_ADC_RUNNING + ach] = 1
                 ain: int = ctrl[_C_ADC_AIN + ach]
-                # CS: AINSEL(bit15..12) | START_ONCE(bit2) | EN(bit0)
-                adc[0] = (ain << 12) | 5
-                # 変換完了待ち (READY = bit8 = 0x100, 約2us)
-                wcnt: int = 500
-                while (adc[0] & 0x100) == 0:
-                    wcnt -= 1
-                    if wcnt <= 0:
-                        break
-                # 12-bit領域でch別ゲインを掛けて8-bitクリップ
                 g: int = ctrl[_C_ADC_GAIN + ach]
-                raw: int = adc[1] & 0xFFF
-                v: int = ((raw * g) >> 8) + 128 - (g << 3)
+                cmd: int = (ain << 12) | 5
+                v: int = 128
+
+                if adc_mode == _ADC_MODE_DUPLEX:
+                    # DUPLEX専用: 4xオーバーサンプリング平均 (約8us) + 12-bit 1次DCブロッカー
+                    raw_sum: int = 0
+                    for _ in range(4):
+                        adc[0] = cmd
+                        wcnt: int = 500
+                        while (adc[0] & 0x100) == 0:
+                            wcnt -= 1
+                            if wcnt <= 0:
+                                break
+                        raw_sum += adc[1] & 0xFFF
+                    raw: int = (raw_sum + 2) >> 2
+
+                    # 1次ハイパス (>>5 ≒ カットオフ40Hz / 開始1サンプル目で即時シード)
+                    dc: int = ctrl[_C_ADC_DC + ach]
+                    if dc >= _ADC_DC_UNINIT:
+                        dc = raw << 8
+                    else:
+                        dc = dc + (((raw << 8) - dc) >> 5)
+                    ctrl[_C_ADC_DC + ach] = dc
+
+                    ac: int = raw - (dc >> 8)
+                    v = ((ac * g + 128) >> 8) + 128
+                else:
+                    # DTMFモード: 既存の1xサンプリング・変換式を完全維持
+                    adc[0] = cmd
+                    wcnt: int = 500
+                    while (adc[0] & 0x100) == 0:
+                        wcnt -= 1
+                        if wcnt <= 0:
+                            break
+                    raw: int = adc[1] & 0xFFF
+                    v = ((raw * g) >> 8) + 128 - (g << 3)
+
                 if v < 0:
                     v = 0
                 elif v > 255:
@@ -717,7 +752,7 @@ def _dtmf_goertzel_viper(buf: ptr8, offset: int, coeffs: ptr16, out: ptr32): # t
 
 @micropython.viper
 def _adc_stats_viper(buf: ptr8, offset: int, length: int, out: ptr32): # type:ignore
-    """buf[offset : offset+length] の合計・最小・最大・クリップ数を高速集計する"""
+    """buf[offset : offset+length] の合計・最小・最大・クリップ数・平均絶対偏差合計(SAD)を高速集計する"""
     s: int = 0
     vmin: int = 255
     vmax: int = 0
@@ -731,11 +766,44 @@ def _adc_stats_viper(buf: ptr8, offset: int, length: int, out: ptr32): # type:ig
             vmax = v
         if v == 0 or v == 255:
             clips += 1
+    avg: int = (s + (length >> 1)) // length
+    sad: int = 0
+    for i in range(length):
+        d: int = int(buf[offset + i]) - avg
+        if d < 0:
+            d = -d
+        sad += d
     out[0] = s
     out[1] = vmin
     out[2] = vmax
     out[3] = clips
+    out[4] = sad
 
+@micropython.viper
+def _apply_noise_gate_viper(buf: ptr8, offset: int, length: int, action: int): # type:ignore
+    """
+    DUPLEX 送信パケットへノイズゲートをインプレース適用する
+    action: 1=フェードイン(閉->開, 4ms), 2=フェードアウト+無音(開->閉, 8ms), 3=全無音(閉->閉)
+    """
+    if action == 3:
+        for i in range(length):
+            buf[offset + i] = 128
+    elif action == 1:
+        n: int = 32
+        if n > length:
+            n = length
+        for i in range(n):
+            v: int = int(buf[offset + i])
+            buf[offset + i] = 128 + ((v - 128) * i) // n
+    elif action == 2:
+        n: int = 64
+        if n > length:
+            n = length
+        for i in range(n):
+            v: int = int(buf[offset + i])
+            buf[offset + i] = 128 + ((v - 128) * (n - 1 - i)) // n
+        for i in range(n, length):
+            buf[offset + i] = 128
 
 class DtmfDecoder:
     """1回線分の DTMF 状態管理・チャタリング除去デコーダ (動的チューニング・デバッグ対応)"""
@@ -875,7 +943,7 @@ class AudioWorker:
 
         # Core 0 / Core 1 共有の固定配列 (ADC 領域込みで拡張)
         adc_buf_off = AUDIO_MAX_CH * 2 * chunk_size
-        self._ctrl = array("I", [0] * 80)
+        self._ctrl = array("I", [0] * 84)
         self._ctrl[_C_TIMER_ADDR] = _TIMERAWL_ADDR
         self._ctrl[_C_CHUNK_SIZE] = chunk_size
         self._ctrl[_C_PERIOD_US] = 125
@@ -886,6 +954,7 @@ class AudioWorker:
         for ach in range(ADC_MAX_CH):
             self._ctrl[_C_ADC_AIN + ach] = ach
             self._ctrl[_C_ADC_GAIN + ach] = ADC_GAIN_Q4
+            self._ctrl[_C_ADC_DC + ach] = _ADC_DC_UNINIT
 
         self._flags = bytearray(56)
 
@@ -952,15 +1021,23 @@ class AudioWorker:
         self._dtmf_queue = tuple([] for _ in range(ADC_MAX_CH))
 
         # ADC 診断統計 (ゼロアロケーション更新用 / 切断後も直前値を保持)
-        self._diag_tmp = array("i", [0, 0, 0, 0])
+        self._diag_tmp = array("i", [0, 0, 0, 0, 0])
         self._adc_diag_mode = [_ADC_MODE_OFF] * ADC_MAX_CH
         self._adc_diag_pkts = [0] * ADC_MAX_CH
         self._adc_diag_avg10 = [1280] * ADC_MAX_CH
+        self._adc_diag_mad10 = [0] * ADC_MAX_CH
         self._adc_diag_cmin = [128] * ADC_MAX_CH
         self._adc_diag_cmax = [128] * ADC_MAX_CH
         self._adc_diag_pmin = [255] * ADC_MAX_CH
         self._adc_diag_pmax = [0] * ADC_MAX_CH
         self._adc_diag_clips = [0] * ADC_MAX_CH
+
+        # DUPLEX ノイズゲート状態 (Line 1〜3)
+        self._gate_open_sad = [0] * ADC_MAX_CH
+        self._gate_close_sad = [0] * ADC_MAX_CH
+        self._gate_hold_pkts = 8  # 256ms / 32ms
+        self._gate_open = [False] * ADC_MAX_CH
+        self._gate_hold_rem = [0] * ADC_MAX_CH
 
         silence_len = max(1, min(GAP_SAMPLES, chunk_size))
         self._silence_mv = memoryview(bytearray([CENTER] * silence_len))
@@ -1706,11 +1783,18 @@ class AudioWorker:
             s = str(ch + 1)
             self._adc_gain_q4[ch] = max(8, min(64, int(cfg["adc_gain_l" + s] * 16 + 0.5)))
             self._dtmf_gain_q4[ch] = max(8, min(64, int(cfg["dtmf_gain_l" + s] * 16 + 0.5)))
+            gate_th = float(cfg["adc_gate_l" + s])
+            open_sad = int(gate_th * ADC_PKT_SIZE + 0.5) if gate_th > 0.0 else 0
+            self._gate_open_sad[ch] = open_sad
+            self._gate_close_sad[ch] = (open_sad * 3) >> 2  # ヒステリシス (75%)
             mode = self._ch_adc_mode[ch]
             if mode == _ADC_MODE_DUPLEX:
                 self._ctrl[_C_ADC_GAIN + ch] = self._adc_gain_q4[ch]
             elif mode == _ADC_MODE_DTMF:
                 self._ctrl[_C_ADC_GAIN + ch] = self._dtmf_gain_q4[ch]
+
+        hold_ms = int(cfg["adc_gate_hold_ms"])
+        self._gate_hold_pkts = (hold_ms + 31) // 32 if hold_ms > 0 else 0
 
         # 400Hz 正弦波テーブル再構築 (LUT構築済みなら即座に書き換え)
         for ch in range(AUDIO_MAX_CH):
@@ -1762,6 +1846,7 @@ class AudioWorker:
         for i in targets:
             self._adc_diag_pkts[i] = 0
             self._adc_diag_avg10[i] = 1280
+            self._adc_diag_mad10[i] = 0
             self._adc_diag_cmin[i] = 128
             self._adc_diag_cmax[i] = 128
             self._adc_diag_pmin[i] = 255
@@ -1776,6 +1861,12 @@ class AudioWorker:
             cur_mode = self._ch_adc_mode[ch]
             last_mode = self._adc_diag_mode[ch]
             gain_q4 = self._ctrl[_C_ADC_GAIN + ch] if cur_mode != _ADC_MODE_OFF else self._adc_gain_q4[ch]
+            if self._gate_open_sad[ch] <= 0:
+                gate_st = "OFF"
+            elif cur_mode != _ADC_MODE_DUPLEX:
+                gate_st = "IDLE"
+            else:
+                gate_st = "OPEN" if self._gate_open[ch] else "MUTE"
             rows.append({
                 "line_id": ch + 1,
                 "active": cur_mode != _ADC_MODE_OFF,
@@ -1784,6 +1875,8 @@ class AudioWorker:
                 "gain": gain_q4 / 16.0,
                 "pkts": self._adc_diag_pkts[ch],
                 "avg": self._adc_diag_avg10[ch] / 10.0,
+                "mad": self._adc_diag_mad10[ch] / 10.0,
+                "gate": gate_st,
                 "cmin": self._adc_diag_cmin[ch],
                 "cmax": self._adc_diag_cmax[ch],
                 "pmin": self._adc_diag_pmin[ch],
@@ -1799,11 +1892,87 @@ class AudioWorker:
         self.reset_diag(ch)
         self._adc_diag_mode[ch] = mode
         self._ctrl[_C_ADC_GAIN + ch] = gain_q4
+        self._ctrl[_C_ADC_DC + ch] = _ADC_DC_UNINIT
+        self._gate_open[ch] = False
+        self._gate_hold_rem[ch] = 0
         self._ch_adc_mode[ch] = mode
         self._ctrl[_C_ADC_IDX + ch] = 0
         self._flags[_F_ADC_WR + ch] = 0
         self._flags[_F_ADC_RD + ch] = 0
-        self._flags[_F_ADC_ENABLE + ch] = 1
+        # 動作モード (1=DUPLEX / 2=DTMF) をそのまま Core 1 へ通知する
+        self._flags[_F_ADC_ENABLE + ch] = mode
+
+    def poll_tx(self):
+        """Core 1 が充填した ADC バッファを統計集計しつつ UDP送出 または DTMFデコードする"""
+        flags = self._flags
+        pcm = self._pcm
+        base_off = self._ctrl[_C_ADC_BUF_OFF]
+        dtmp = self._diag_tmp
+        for ch in range(ADC_MAX_CH):
+            if flags[_F_ADC_ENABLE + ch] == 0:
+                continue
+            mode = self._ch_adc_mode[ch]
+            rd = flags[_F_ADC_RD + ch]
+            wr = flags[_F_ADC_WR + ch]
+            processed = 0
+            while rd != wr and processed < 4:
+                # ゲート適用前の生データで ADC レベル統計を集計 (~8us)
+                buf_off = base_off + ((ch * ADC_NUM_SLOTS + rd) * ADC_PKT_SIZE)
+                _adc_stats_viper(pcm, buf_off, ADC_PKT_SIZE, dtmp)
+                self._adc_diag_pkts[ch] += 1
+                self._adc_diag_avg10[ch] = (dtmp[0] * 10) // ADC_PKT_SIZE
+                self._adc_diag_mad10[ch] = (dtmp[4] * 10 + (ADC_PKT_SIZE >> 1)) // ADC_PKT_SIZE
+                cmin = dtmp[1]
+                cmax = dtmp[2]
+                self._adc_diag_cmin[ch] = cmin
+                self._adc_diag_cmax[ch] = cmax
+                if cmin < self._adc_diag_pmin[ch]:
+                    self._adc_diag_pmin[ch] = cmin
+                if cmax > self._adc_diag_pmax[ch]:
+                    self._adc_diag_pmax[ch] = cmax
+                self._adc_diag_clips[ch] += dtmp[3]
+
+                mv = self._adc_slot_mvs[ch][rd]
+                if mode == _ADC_MODE_DUPLEX:
+                    # DUPLEX 専用ノイズゲート (ヒステリシス + ホールド + マイクロフェード)
+                    open_sad = self._gate_open_sad[ch]
+                    if open_sad > 0:
+                        sad = dtmp[4]
+                        was_open = self._gate_open[ch]
+                        if sad >= open_sad:
+                            now_open = True
+                            self._gate_hold_rem[ch] = self._gate_hold_pkts
+                        elif was_open:
+                            if sad >= self._gate_close_sad[ch]:
+                                now_open = True
+                                self._gate_hold_rem[ch] = self._gate_hold_pkts
+                            elif self._gate_hold_rem[ch] > 0:
+                                self._gate_hold_rem[ch] -= 1
+                                now_open = True
+                            else:
+                                now_open = False
+                        else:
+                            now_open = False
+                        self._gate_open[ch] = now_open
+
+                        if not was_open and now_open:
+                            _apply_noise_gate_viper(pcm, buf_off, ADC_PKT_SIZE, 1)
+                        elif was_open and not now_open:
+                            _apply_noise_gate_viper(pcm, buf_off, ADC_PKT_SIZE, 2)
+                        elif not now_open:
+                            _apply_noise_gate_viper(pcm, buf_off, ADC_PKT_SIZE, 3)
+                    else:
+                        self._gate_open[ch] = True
+                        self._gate_hold_rem[ch] = 0
+
+                    reader = self._ch_stream_reader[ch]
+                    if reader is not None:
+                        reader.send_pcm(mv)
+                elif mode == _ADC_MODE_DTMF:
+                    self._dtmf_decoders[ch].feed(mv, self._dtmf_queue[ch])
+                rd = (rd + 1) & ADC_SLOT_MASK
+                flags[_F_ADC_RD + ch] = rd
+                processed += 1
 
     def set_dtmf_rx(self, line, enabled, reset=True):
         """Line 1〜3 の DTMF ダイヤル監視モードを ON/OFF する (Core 0専用)"""
@@ -1821,46 +1990,6 @@ class AudioWorker:
                 self._stop_adc(ch)
             self._dtmf_decoders[ch].reset()
             self._dtmf_queue[ch].clear()
-
-    def poll_tx(self):
-        """Core 1 が充填した ADC バッファを統計集計しつつ UDP送出 または DTMFデコードする"""
-        flags = self._flags
-        pcm = self._pcm
-        base_off = self._ctrl[_C_ADC_BUF_OFF]
-        dtmp = self._diag_tmp
-        for ch in range(ADC_MAX_CH):
-            if flags[_F_ADC_ENABLE + ch] == 0:
-                continue
-            mode = self._ch_adc_mode[ch]
-            rd = flags[_F_ADC_RD + ch]
-            wr = flags[_F_ADC_WR + ch]
-            processed = 0
-            while rd != wr and processed < 4:
-                # ADC レベル統計のゼロアロケーション集計 (~5us)
-                buf_off = base_off + ((ch * ADC_NUM_SLOTS + rd) * ADC_PKT_SIZE)
-                _adc_stats_viper(pcm, buf_off, ADC_PKT_SIZE, dtmp)
-                self._adc_diag_pkts[ch] += 1
-                self._adc_diag_avg10[ch] = (dtmp[0] * 10) // ADC_PKT_SIZE
-                cmin = dtmp[1]
-                cmax = dtmp[2]
-                self._adc_diag_cmin[ch] = cmin
-                self._adc_diag_cmax[ch] = cmax
-                if cmin < self._adc_diag_pmin[ch]:
-                    self._adc_diag_pmin[ch] = cmin
-                if cmax > self._adc_diag_pmax[ch]:
-                    self._adc_diag_pmax[ch] = cmax
-                self._adc_diag_clips[ch] += dtmp[3]
-
-                mv = self._adc_slot_mvs[ch][rd]
-                if mode == _ADC_MODE_DUPLEX:
-                    reader = self._ch_stream_reader[ch]
-                    if reader is not None:
-                        reader.send_pcm(mv)
-                elif mode == _ADC_MODE_DTMF:
-                    self._dtmf_decoders[ch].feed(mv, self._dtmf_queue[ch])
-                rd = (rd + 1) & ADC_SLOT_MASK
-                flags[_F_ADC_RD + ch] = rd
-                processed += 1
 
     def start_override_tone(self, line, tone_mode, duration_ms=0, tone_name="dt"):
         """現在の再生/通話を維持したままトーンを差し込み出力する (Core 0専用)"""
