@@ -19,7 +19,7 @@
 2. 出力される [DTMF Lx] e=... L=... H=... -> NG:<理由>(<候補キー>) を見て原因別に対処する。
 
   NG:min_power が出る（または全くログが出ない）: 入力が弱い。dtmf_gain_l1/l2/l3 を 1.5〜2.0 に上げるか、dtmf_min_power を 3000 程度まで下げる。
-  NG:twist が出る: 高群と低群の音量バランスが偏っている。dtmf_twist_ratio を 8〜12 へ広げる。
+  NG:twist が出る: 高群と低群の音量バランスが偏っている。dtmf_twist_ratio_l1/l2/l3 を 8〜12 へ広げる。
   NG:peak / NG:energy が出る:まず diag で clips が増えていないか確認（クリップすると高調波が出て peak 判定に落ちます → dtmf_gain_l1/l2/l3 を下げる）。
   クリップしていないのに 400 Hz 発信音の漏れが大きい場合は、dial_tone_amp を 60 → 40 程度へ下げる。
   電話機自体の波形歪みが原因なら dtmf_peak_ratio を 4〜5 へ緩める。
