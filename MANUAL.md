@@ -272,26 +272,28 @@ PBX動作の基本部分です。ネットワーク機能を使わない場合�
 
 ```
 PBX> help
+Available commands:
   stat                                - Show system & line status
   SET EXT  <line> <ext>               - Change extension (in memory)
   SET HL   <line> <ext|OFF>           - Set Hotline number (in memory)
   SET TCID <line> <ON|OFF>            - Enable/Disable Talking CID (in memory)
   SET VEXT <ext> <file> [ONCE|LOOP]   - Set Virtual Extension (in memory)
-  DEL VEXT <ext>                      - Delete Virtual Extension (in memory)
+  SET TUNE <key> <val> | RESET        - Update tuning param (applied immediately)
   SET WIFI SSID <ssid>                - Set Wi-Fi SSID (in memory)
-  SET WIFI PASS <pass|OFF>            - Set Wi-Fi password / OFF for open (in memory)
-  SET AUTH <user> <pass> | OFF        - Set or disable Web UI Basic Auth (in memory)
-  save_wifi                           - Save Wi-Fi & Auth to wifi_config.json
+  SET WIFI PASS <pass|OFF>            - Set Wi-Fi password / OFF for open
+  SET AUTH <user> <pass> | OFF        - Set or disable Web UI Basic Auth
+  SET WEBCON ON [min|0] | OFF         - Enable (0=forever, serial only) / Disable WebCon
+  DEL VEXT <ext>                      - Delete Virtual Extension (in memory)
+  save_wifi                           - Save Wi-Fi, Auth & WebCon to wifi_config.json
   wifi_reconnect                      - Reconnect Wi-Fi with current settings
   save_settings                       - Save line settings to pbx_config.json
   save_vext                           - Save virtual ext to virtual_ext.json
-  do_full_reset                       - Reset micro controller
   tune                                - Show tuning parameters
-  SET TUNE <key> <val> | RESET        - Update tuning param (applied immediately)
   save_tune                           - Save tuning params to tuning.json
   diag [reset]                        - Show ADC level & buffer diagnostics
   debug dtmf <ON|OFF>                 - Toggle DTMF Goertzel debug logs
-  help                                - Show this help
+  do_full_reset                       - Reset micro controller
+  help
 ```
 
 上記のようなコマンドがありますが、一部コマンドはネットワーク機能を有効にしていないと現れません。
@@ -339,26 +341,27 @@ SAVE_SETTINGS
 現在の状況を確認すると動作している状況がわかります。
 ```
 PBX> stat
-** Pi Pico PBX Ver. 1.5.1
- Uptime 0 days 0 hours 46 mins 18 secs
- Free RAM: 171536 bytes
- Storage: 1632.0/2560.0 KB Free.
+** Pi Pico PBX Ver. 1.6.0
+ Uptime 0 days 1 hours 7 mins 58 secs
+ Free RAM: 69392 bytes
+ Storage: 2176.0/2560.0 KB Free. (cached)
  Audio Core1: RUNNING
  Audio underrun count: 0
  Audio ADC overrun count: 0
- Web UI: http://192.168.xxx.xxx/
- Wi-Fi/Auth: SSID='XXXXXXXXXXXX', Pass=SET, Auth=OFF
- Mgmt IF: TCP:5050 (0/0 clients, max=2)
+ Web UI: http://192.168.xxx.xxxx/
+ Wi-Fi/Auth: SSID='xxxxxxxx', Pass=SET, Auth=OFF, WebCon=ON (unlimited)
+ Streams: UDP:5015(RX, 1ch, 245ms, pkts=74922)
+ Mgmt IF: TCP:5050 (1/1 clients, max=2)
 --- Line Status -------
-Line 1 [Ext:201] (SLIC) : IDLE      | Hook:ON (L) [TCID:ON]
+Line 1 [Ext:201] (SLIC) : PLAYING   | Hook:OFF(H) [TCID:ON] -> VEXT:315 (STREAM:5015)
 Line 2 [Ext:202] (SLIC) : IDLE      | Hook:ON (L) [TCID:ON]
-Line 3 [Ext:203] (SLIC) : IDLE      | Hook:ON (L)
-Line 4 [Ext:204] (SLIC) : IDLE      | Hook:ON (L)
+Line 3 [Ext:203] (SLIC) : IDLE      | Hook:ON (L) [TCID:ON]
+Line 4 [Ext:204] (SLIC) : IDLE      | Hook:ON (L) [TCID:ON]
 --- Virtual Ext -------
-VEXT [Ext:301] -> COTF.wav (LOOP)
-VEXT [Ext:302] -> STREAM:5000 (ONCE)
-VEXT [Ext:501] -> DUPLEX:5005:192.168.254.235:5005 (ONCE)
-VEXT [Ext:502] -> DUPLEX:5006:192.168.254.235:5006 (ONCE)
+VEXT [Ext:2201] -> DUPLEX:5021:192.168.254.235:5021 (ONCE)
+VEXT [Ext:311] -> STREAM:5011 (ONCE)
+VEXT [Ext:315] -> STREAM:5015 (ONCE)
+VEXT [Ext:5000] -> DUPLEX:5000:192.168.254.28:5000 (ONCE)
 -----------------------
 ```
 ### 仮想内線
