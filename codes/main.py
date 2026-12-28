@@ -472,7 +472,7 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
                     ctrl[base + 3] = center_cc
                     ctrl[base + 4] = ramp_len
                     reg[0] = (reg[0] & cc_mask) | (center_cc << cc_shift)
-                    if flags[_F_TONE_MODE + ch] != _TONE_NONE or ov_tm != _TONE_NONE:
+                    if flags[_F_TONE_MODE + ch] != _TONE_NONE or flags[_F_OV_OWNED + ch] != 0:
                         flags[_F_STATE + ch] = _ST_TONE
                     else:
                         flags[_F_STATE + ch] = _ST_PLAY
@@ -1159,6 +1159,7 @@ class AudioWorker:
         self._ch_cancelled[ch] = False
         self._flags[_F_CANCEL + ch] = 0
         self._flags[_F_EOF + ch] = 0
+        self._flags[_F_OV_OWNED + ch] = 0
         self._flags[_F_TONE_MODE + ch] = tone_mode
         self._flags[_F_STATE + ch] = _ST_RAMP_UP
 
@@ -1590,6 +1591,7 @@ class AudioWorker:
             self._flags[_F_SLOT_READY + slot0] = 1
             self._flags[_F_SLOT_READY + slot0 + 1] = 0
             self._flags[_F_EOF + ch] = 1 if is_eof else 0
+            self._flags[_F_OV_OWNED + ch] = 0
             self._flags[_F_TONE_MODE + ch] = _TONE_NONE
             self._flags[_F_STATE + ch] = _ST_RAMP_UP
 
