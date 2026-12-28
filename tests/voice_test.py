@@ -2,7 +2,7 @@ from machine import Pin, PWM
 import time
 import math
 
-# --- 元コードの L1 ピン定義 ---
+# --- L1 ピン定義(再生対象) ---
 L1_SHK  = 2
 L1_FR   = 3
 L1_RM   = 4
@@ -14,9 +14,9 @@ PERIOD_US = 125       # 1 / 8000秒
 
 # 音量・ピッチ調整（聴きながら好みで変更してください）
 MASTER_GAIN   = 0.65   # 0.1 ~ 1.0 (歪む場合は下げる)
-BASE_F0       = 240.0  # 220〜250Hz くらいが女性域
-FORMANT_SCALE = 1.22   # 1.15〜1.22 くらいで聴き比べる（1.5は高すぎてクランプされます）
-SPEED         = 1.4
+BASE_F0       = 240.0  # 220〜250Hz くらい
+FORMANT_SCALE = 1.22   # 1.15〜1.22 くらいで聴き比べる
+SPEED         = 1.0
 
 # SMPSをPWMモード固定にしてノイズ低減（Pico 2 W / Pico 2 両対応）
 try:

@@ -8,7 +8,7 @@ FS            = const(8000)
 CENTER        = const(128)
 FADE_SAMPLES  = const(48)     # 6ms @ 8kHz (各桁の先頭・末尾マイクロフェード)
 
-# --- voice_test_4.py で調整済みのパラメータ ---
+# --- パラメータを調整する場合は voice_test.pyの単体で調整してから転記するのが簡単  ---
 MASTER_GAIN   = 0.65          # 0.1 ~ 1.0 (最終音量は main.py の audio_gain_l1..l4 でも調整可)
 BASE_F0       = 240.0
 FORMANT_SCALE = 1.22
