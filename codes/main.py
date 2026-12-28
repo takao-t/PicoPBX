@@ -1060,6 +1060,8 @@ class AudioWorker:
         self.stream_provider = None
         self._ch_stream_reader = [None] * AUDIO_MAX_CH
         self._ch_is_duplex = [False] * AUDIO_MAX_CH
+        self.digit_synth = None
+        self._ch_is_synth = [False] * AUDIO_MAX_CH
 
         self._rr_cursor = 0
         self.pending_queue = []
@@ -1074,6 +1076,9 @@ class AudioWorker:
     # ストリームプロバイダ登録・判定ヘルパー
     def set_stream_provider(self, provider):
         self.stream_provider = provider
+
+    def set_digit_synth(self, synth):
+        self.digit_synth = synth
 
     def is_duplex_spec(self, spec):
         if not isinstance(spec, str):
@@ -1223,7 +1228,8 @@ class AudioWorker:
 
     def preload_digits(self):
         """TCID用 digit0.wav〜digit9.wav をフェード処理済みで RAM へ常駐させる"""
-        if self._digit_cache:
+        """音声合成エンジン有効時はロードさせない"""
+        if self.digit_synth is not None or self._digit_cache:
             return
         loaded = 0
         total_bytes = 0
@@ -1370,6 +1376,7 @@ class AudioWorker:
         if ch < ADC_MAX_CH and self._ch_adc_mode[ch] == _ADC_MODE_DUPLEX:
             self._stop_adc(ch)
         self._ch_is_duplex[ch] = False
+        self._ch_is_synth[ch] = False
         reader = self._ch_stream_reader[ch]
         if reader is not None:
             try:
@@ -1412,16 +1419,23 @@ class AudioWorker:
             self._ch_items[ch] = [req["file"]]
             self._ch_gap_samples[ch] = 0
         else:
-            items = []
-            cache = self._digit_cache
-            for d in req["digits"]:
-                cached = cache.get(d)
-                if cached is not None:
-                    items.append(cached)
-                else:
-                    items.append("digit" + d + ".wav")
-            self._ch_items[ch] = items
-            self._ch_gap_samples[ch] = GAP_SAMPLES
+            if self.digit_synth is not None:
+                self._ch_stream_reader[ch] = self.digit_synth.open_digits(req["digits"])
+                self._ch_is_synth[ch] = True
+                self._ch_items[ch] = None
+                self._ch_gap_samples[ch] = 0
+            else:
+                items = []
+                cache = self._digit_cache
+                for d in req["digits"]:
+                    cached = cache.get(d)
+                    if cached is not None:
+                        items.append(cached)
+                    else:
+                        items.append("digit" + d + ".wav")
+                self._ch_items[ch] = items
+                self._ch_gap_samples[ch] = GAP_SAMPLES
+
         self._ch_item_idx[ch] = 0
         self._ch_write_slot[ch] = 0
         self._ch_stream_done[ch] = False
@@ -1744,6 +1758,7 @@ class AudioWorker:
                 and self._flags[_F_UNDERRUN + ch] == 0
                 and self._ch_stream_reader[ch] is not None
                 and not self._ch_is_duplex[ch]
+                and not self._ch_is_synth[ch]
                 and self._flags[_F_OV_TONE + ch] == _TONE_NONE
             ):
                 continue
@@ -3357,8 +3372,22 @@ for ext in sorted(pbx.virtual_exts.keys()):
     vcfg = pbx.virtual_exts[ext]
     print(f"[CONFIG] Virtual Ext {ext} -> File: {vcfg['file']}, Mode: {'LOOP' if vcfg['loop'] else 'ONCE'}")
 
-# digit WAV (~26KB) を連続確保しておく
+# --- TCID 音声合成プラグイン自動読み込み (未配置時は従来の WAV プリロードへフォールバック) ---
+tcid_synth = None
+try:
+    import tcid_synth as _tcid_synth_mod
+    tcid_synth = _tcid_synth_mod.create()
+    if tcid_synth:
+        audio_worker.set_digit_synth(tcid_synth)
+        print("[AUDIO] Loaded TCID formant synth plugin (skipping digit WAV preload)")
+except ImportError:
+    pass
+except Exception as e:
+    print(f"[AUDIO] Failed to initialize tcid_synth: {e} (fallback to WAV)")
+
+# digit WAV を連続確保しておく (合成プラグイン有効時は自動スキップ)
 audio_worker.preload_digits()
+
 gc.collect()
 
 # --- Web UI プラグイン自動読み込み ---
