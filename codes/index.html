@@ -429,15 +429,6 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
 
-function showToast(msg, ok = true) {
-  const el = $("toast");
-  el.textContent = msg;
-  el.style.background = ok ? "#16a34a" : "#dc2626";
-  el.style.display = "block";
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.style.display = "none"; }, 4000);
-}
-
 function fmtUptime(sec) {
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
@@ -1050,7 +1041,8 @@ function uploadWav() {
     try { r = JSON.parse(xhr.responseText); } catch (_) {}
     if (xhr.status >= 200 && xhr.status < 300 && r && r.ok) {
       pBar.style.width = "100%";
-      pTxt.textContent = "完了: " + r.msg;
+      // pTxt.textContent = "完了: " + r.msg;
+      pTxt.textContent = "完了: " + trMsg(r.msg);
       showToast(r.msg, true);
       input.value = "";
       nameInput.value = "";
@@ -1406,6 +1398,73 @@ async function sendTermCmd(overrideCmd = null) {
     termSending = false;
     $("btnTermSend").disabled = false;
   }
+}
+
+// 英語APIメッセージ -> 日本語変換ルール
+const MSG_RULES = [
+  // --- 保存系 ---
+  [/^Settings saved to (.+)$/, "物理回線設定を $1 に保存しました"],
+  [/^Virtual extensions saved to (.+)$/, "仮想内線設定を $1 に保存しました"],
+  [/^Stream ACL saved to (.+)$/, "ストリームACLを $1 に保存しました"],
+  [/^Management settings saved to (.+)$/, "管理I/F設定を $1 に保存しました"],
+  [/^Cannot save while audio is playing\. Try again later\.$/, "音声再生中のため保存できません。待機状態になってから再試行してください。"],
+  [/^Cannot save while PBX is busy .*$/, "PBXが動作中（再生・ダイヤル・着信中）のため保存できません。待機中にお試しください。"],
+
+  // --- 物理回線 ---
+  [/^Line (\d+) extension changed: (.+) -> (.+) \(in memory\)$/, "Line $1 の内線番号を変更しました: $2 → $3（メモリ反映済）"],
+  [/^Line (\d+) hotline disabled \(in memory\)$/, "Line $1 のホットラインをOFFにしました（メモリ反映済）"],
+  [/^Line (\d+) hotline set to '(.+)' \(in memory\)$/, "Line $1 のホットラインを '$2' に設定しました（メモリ反映済）"],
+  [/^Line (\d+) TCID enabled \(in memory\)$/, "Line $1 の Talking CID をONにしました（メモリ反映済）"],
+  [/^Line (\d+) TCID disabled \(in memory\)$/, "Line $1 の Talking CID をOFFにしました（メモリ反映済）"],
+  [/^Extension must be digits only\.$/, "内線番号は半角数字のみで入力してください。"],
+  [/^Extension (\d+) is already used by Line (\d+)\.$/, "内線番号 $1 は既に Line $2 で使用されています。"],
+  [/^Extension (\d+) is already used by a Virtual Extension\.$/, "内線番号 $1 は既に仮想内線で使用されています。"],
+  [/^Hotline target must be digits only \(or 'OFF'\)\.$/, "ホットライン番号は半角数字のみで入力してください（空欄でOFF）。"],
+
+  // --- 仮想内線 ---
+  [/^Virtual Ext '(.+)' set to '(.+)' \((ONCE|LOOP), in memory\)(.*)$/, (_, ext, file, mode, warn) => {
+    const w = warn ? warn.replace(/\[WARN: '(.+)' not found\]/, "（※ファイル '$1' が未配置です）") : "";
+    return `仮想内線 '${ext}' を '${file}' (${mode}) に設定しました（メモリ反映済）${w}`;
+  }],
+  [/^Virtual Ext '(.+)' deleted \(in memory\)$/, "仮想内線 '$1' を削除しました（メモリ反映済）"],
+  [/^Virtual extension must be digits only\.$/, "仮想内線番号は半角数字のみで入力してください。"],
+
+  // --- ACL / 管理I/F ---
+  [/^Stream ACL updated \((\d+) rule\(s\), in memory\)$/, "ストリームACLを更新しました（$1件・メモリ反映済）"],
+  [/^Management ACL updated \((\d+) rule\(s\), in memory\)$/, "管理I/F ACLを更新しました（$1件・メモリ反映済）"],
+  [/^Management settings updated \(port=(\d+), auth=(ON|OFF), in memory\)$/, "管理I/F設定を更新しました（ポート:$1 / 認証:$2・メモリ反映済）"],
+
+  // --- WAV / ログ ---
+  [/^Uploaded '(.+)' \((\d+) bytes\)\.(.*)$/, (_, name, size, tail) => {
+    const reb = tail.includes("Reboot") ? "（TCIDキャッシュ反映のため再起動を推奨）" : "";
+    return `'${name}' をアップロードしました（${size} bytes）${reb}`;
+  }],
+  [/^Deleted '(.+)'\.(.*)$/, (_, name, tail) => {
+    const reb = tail.includes("Reboot") ? "（TCID変更反映のため再起動を推奨）" : "";
+    return `'${name}' を削除しました${reb}`;
+  }],
+  [/^PBX is busy\. Try again when idle\.$/, "PBXが動作中のため操作できません。待機中にお試しください。"],
+];
+
+function trMsg(msg) {
+  const s = String(msg ?? "");
+  // applyLine() で " / " 連結されて渡ってくるケースにも対応
+  if (s.includes(" / ")) {
+    return s.split(" / ").map(part => trMsg(part)).join(" / ");
+  }
+  for (const [re, repl] of MSG_RULES) {
+    if (re.test(s)) return s.replace(re, repl);
+  }
+  return s; // 未定義のメッセージは英語原文のまま返す
+}
+
+function showToast(msg, ok = true) {
+  const el = $("toast");
+  el.textContent = trMsg(msg);
+  el.style.background = ok ? "#16a34a" : "#dc2626";
+  el.style.display = "block";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.display = "none"; }, 4000);
 }
 
 async function disableWebConsole() {
