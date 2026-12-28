@@ -1,0 +1,34 @@
+---settings.json
+    "micropico.syncFolder": "codes",
+    "micropico.additionalSyncFolders": [
+        "wavs"
+    ],
+    "micropico.syncAllFileTypes": false,
+    "micropico.syncFileTypes": [
+        "py",
+        "json",
+        "wav",
+        "mpy"
+    ],
+    "micropico.pyIgnore": [
+        "console.py",
+        "mgmt_if.py",
+        "web_ui.py",
+        "**/__pycache__"
+    ],
+    "micropico.alwaysStopRunningProgram": true,
+    "micropico.softResetAfterUpload": false
+
+---tasks.json
+  "tasks": [
+    {
+      "label": "Build .mpy (web_ui & mgmt_if)",
+      "type": "shell",
+      "command": "mpy-cross -O2 codes/web_ui.py ; mpy-cross -O2 codes/mgmt_if.py ; mpy-cross -O2 codes/console.py",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    }
+  ]
