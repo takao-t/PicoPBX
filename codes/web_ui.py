@@ -1139,6 +1139,7 @@ class WebUI:
             self.mgmt = _mgmt_if_mod.create(pbx, self._stream_mgr, cfg, log_fn=_log)
             if self.mgmt:
                 pbx.event_sink = self.mgmt.on_event
+                pbx.can_route_dial_cb = self.mgmt.has_dial_client
                 self._stream_mgr.set_event_callback(self.mgmt.on_event)
         except ImportError:
             _log("[MGMT] mgmt_if.py not found. Management interface disabled.")
@@ -1365,6 +1366,16 @@ class WebUI:
         return f"SSID={ssid_str}, Pass={pass_str}, Auth={auth_str}, WebCon={wc_str}"
 
     # --- AudioWorker 向けストリームプロバイダ I/F ---
+    def get_stream_port(self, spec):
+        """STREAM / DUPLEX 仕様文字列から受信UDPポート番号(int)を抽出する。該当外は None"""
+        try:
+            dup = _parse_duplex_spec(spec)
+            if dup is not None:
+                return dup[0]
+            return _parse_stream_spec(spec)
+        except ValueError:
+            return None
+
     def check_stream_syntax(self, spec):
         """設定登録時の構文チェックを行い、正規化文字列を返す"""
         dup = _parse_duplex_spec(spec)

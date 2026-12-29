@@ -542,15 +542,35 @@ JSON
 | `stat` | 現在の状態取得 | なし | `status`（稼働時間、空きRAM、各回線状態、仮想内線一覧）と `streams`（稼働中UDPポートの統計）を返す。 |
 | `stream_eof` | UDP ストリーム正常終了通知 | `*port` (int) | 音声送出完了後に送信。残バッファ再生後に回線を自動終了させる。 |
 | `ring_play` | システム着信・再生 | `*ext` (string), `*source` (string), `timeout` (int, 既定30, 1..120), `loop` (bool, 既定false), `call_id` (string, 自動採番) | IDLE かつオンフック中の物理内線を鳴動し、応答後に `source` を再生。レスポンスに `call_id` が含まれる。 |
-| `originate` | Click-to-Call（代理発信） | `*from` (string), `*to` (string), `timeout` (int, 既定20, 1..120), `call_id` (string, 自動採番) | IDLE の物理内線 `from` を鳴動し、応答後に物理/仮想内線 `to` へ自動ダイヤル。レスポンスに `call_id` が含まれる。 |
-| `hangup` | 鳴動キャンセル・強制切断 | `ext` (string) または `line_id` (int) | システム着信中なら IDLE に戻し `call_result` (`cancelled`) を発火。通話/再生中なら切断（通話相手も解放）。 |
+| `originate` | Click-to-Call（代理発信） / 外部着信 | `*from` (string), `*to` (string), `timeout` (int, 既定20, 1..120), `call_id` (string, 自動採番) | IDLE かつオンフック中の物理内線 `from` を鳴動し、応答後に物理/仮想内線 `to` へ自動ダイヤル、または `DUPLEX` 指定で双方向 UDP 通話へ移行。レスポンスに `call_id` が含まれる。 |
+| `dial_route` | 未設定番号ダイヤルの外部ルーティング応答 | `line_id` (int) または `ext` (string), `*route_id` (int), `*action` (string: `"duplex"` / `"reject"`), `to` (string, `duplex` 時必須) | `ROUTING` 状態で応答待ちの回線に対し、`action: "duplex"` で双方向 UDP 発信を開始、`action: "reject"` で即座に `NO_ROUTE` へ移行。`duplex` 指定時の検証エラー時もエラーを返し `NO_ROUTE` へ移行。 |
+| `hangup` | 鳴動キャンセル・強制切断 | `ext` (string) または `line_id` (int) | システム着信中なら IDLE に戻し `call_result` (`cancelled`) を発火。通話/再生/ルーティング待ち中なら切断（通話相手も解放）。 |
 | `tone` | オーバーライドトーン送出・停止 | `ext` (string) または `line_id` (int), `tone` (string, 既定 `"dt"`), `duration_ms` (int, 既定 `0`, `0` または `50..60000`) | オフフック中の回線に対し、既存の再生（WAV/TCID/STREAM/DUPLEX）や通話を維持したままトーンを差し込み出力。停止後は元の再生/通話へ復帰（オンフック中はエラー）。 |
 
 - `ring_play` の `source` 指定形式
   - WAV ファイル: `"alarm.wav"`
   - UDP ストリーム: `"STREAM:5001"`（`loop` 指定は無効）
+  - 双方向 UDP 通話: `"DUPLEX:<rx_port>:<tx_host>[:<tx_port>]"`（Line 1〜3 のみ対応、`loop` 指定は無効）
   - 登録済み仮想内線: `"303"`
   - 数字読み上げ: `"DIGITS:1234"`（最大 8 桁）
+
+- `originate` の `to` 指定形式（DUPLEX 外部着信）
+  - 物理/仮想内線番号（数字のみ）のほか、双方向 UDP 通話 `"DUPLEX:<rx_port>:<tx_host>[:<tx_port>]"` を指定可能。
+    - `tx_port` 省略時は `rx_port` と同値として扱われる（例: `"DUPLEX:6000:192.168.1.1"` は `"DUPLEX:6000:192.168.1.1:6000"` と等価）。
+  - 対象回線: Line 1〜3 のみ対応（Line 4 は ADC 非対応のためエラー）。
+  - ポート競合チェック: 指定 `rx_port` が以下のいずれかと重複する場合はエラーを返す。
+    - 仮想内線（VEXT）に静的登録済みの `STREAM` / `DUPLEX` ポート（無通話時を含む）
+    - 現在稼働中の UDP ストリーム/DUPLEX ポート
+    - 他回線の鳴動中（`pending_action`）で予約されているポート
+  - 応答時再検証: 内線応答（オフフック）時にも上記条件を再検証し、競合等が発生していた場合は `call_result` (`"failed"`) を通知して話中（`BUSY`）へ移行する。
+
+- `dial_route` のパラメータ・動作仕様
+  - 対象回線は `line_id` または `ext` のいずれかで指定する。
+  - `route_id`: `dial` イベント（`routing_wait: true`）で通知された ID を指定。回線が `ROUTING` 状態でない場合や `route_id` が不一致の場合はエラーを返す（待機中のオンフックやタイムアウト後に遅延到着したコマンドの誤爆を防止）。
+  - `action` の指定値
+    - `"duplex"`: `to` に `"DUPLEX:<rx_port>:<tx_host>[:<tx_port>]"` を指定して双方向 UDP 発信を開始する。ポート競合チェック・Line 1〜3 制約・ACL チェックは `originate` の DUPLEX 指定と同一であり、エラー時は `ok: false` を返しつつ回線を `NO_ROUTE`（`no_route.wav` 再生または `BUSY`）へ移行する。
+    - `"reject"`: タイムアウト（3 秒）を待たず即座に `NO_ROUTE` へ移行する（`ok: true`）。
+  - 外部ルーティング待機（`ROUTING`）に移行する条件: Line 1〜3 から未設定番号がダイヤルされ、かつ認証済みで `dial` イベントを受信可能な管理 I/F クライアントが 1 台以上接続している場合。Line 4 や管理 I/F 未接続時（未認証・`dial` 非購読・プラグイン不在を含む）は即時 `NO_ROUTE` となる。
 
 - `tone` のパラメータ仕様
   - `tone` の指定値
@@ -567,11 +587,12 @@ JSON
 | --- | --- | --- |
 | `hello` | TCP 接続直後 | `version`, `auth_required`。認証要否の判定に使う。 |
 | `ping` | 30 秒無通信ごと | なし。受信したら `{"cmd": "pong"}` を返す。 |
-| `line_state` | 回線状態の変化時 | `line_id`, `ext`, `prev_state`, `state`, `offhook`。状態は `IDLE`, `DIAL_TONE`, `DIALING`, `CALLING`, `RINGING`, `CONNECTED`, `BUSY`, `TCID`, `PLAYING` の 9 種。 |
-| `dial` | ダイヤル確定時 | `line_id`, `ext`, `number`, `target_type` (`"virtual"` / `"physical"` / `"invalid"`)。未登録番号でも通知される。 |
-| `stream_open` | UDP リスナー開始時 | `port`, `listeners`, `first` (bool), `line_id`, `ext`, `vext` (直接指定時は `null`), `call_id` (`ring_play` 経由時のみ)。`first: true` を音声配信の開始トリガーに使う。 |
-| `stream_close` | UDP リスナー終了時 | `port`, `listeners`, `last` (bool), `line_id`, `ext`, `vext`。オンフック、EOF 完了、`hangup` 等で発火。`last: true` を配信停止トリガーに使う。 |
-| `call_result` | `ring_play` / `originate` 結果確定時 | `call_id`, `type` (`"play"` / `"call"`), `line_id`, `ext`, `source` (または `target`), `result` (`"answered"` / `"no_answer"` / `"cancelled"`)。 |
+| `line_state` | 回線状態の変化時 | `line_id`, `ext`, `prev_state`, `state`, `offhook`。状態は `IDLE`, `DIAL_TONE`, `DIALING`, `CALLING`, `RINGING`, `CONNECTED`, `BUSY`, `TCID`, `PLAYING`, `ROUTING` の 10 種。 |
+| `dial` | ダイヤル確定時 | `line_id`, `ext`, `number`, `target_type` (`"virtual"` / `"physical"` / `"invalid"`)。`target_type: "invalid"` 時は `routing_wait` (bool) を含む。`routing_wait: true` の場合は `route_id` (int) と `timeout_ms` (`3000`) が付与され、`dial_route` コマンドによる応答待ちとなる。 |
+| `dial_route_result` | 外部ルーティング待ちタイムアウト時 | `line_id`, `ext`, `route_id`, `number`, `result` (`"timeout"`)。`ROUTING` 状態から 3.0 秒以内に `dial_route` 応答がなく `NO_ROUTE` へ移行した際に発火。 |
+| `stream_open` | UDP リスナー開始時 | `port`, `listeners`, `first` (bool), `duplex` (bool), `tx_host` / `tx_port` (DUPLEX 時), `line_id`, `ext`, `vext` (直接指定時は `null`), `call_id` (`ring_play` / `originate` 経由時), `route_id` (`dial_route` 経由時)。`first: true` を音声配信の開始トリガーに使う。 |
+| `stream_close` | UDP リスナー終了時 | `port`, `listeners`, `last` (bool), `duplex` (bool), `line_id`, `ext`, `vext`, `call_id` / `route_id` (経由時のみ)。オンフック、EOF 完了、`hangup` 等で発火。`last: true` を配信停止トリガーに使う。 |
+| `call_result` | `ring_play` / `originate` 結果確定時 | `call_id`, `type` (`"play"` / `"call"`), `line_id`, `ext`, `source` (または `target`), `result` (`"answered"` / `"no_answer"` / `"cancelled"` / `"failed"`), `msg` (`"failed"` 時のみ)。`originate` DUPLEX で応答時に競合等が発生した場合は `"failed"` となる。 |
 | `tone_end` | オーバーライドトーン終了時 | `line_id`, `ext`, `tone` (`"dt"` / `"bt"` / `"rbt"`), `reason` (`"completed"` / `"stopped"` / `"cancelled"` / `"replaced"`)。時間指定の完了、明示停止、オンフック・状態遷移・元音声終了による中断、別トーンでの上書き時に発火。 |
 
 ### UDP 音声ストリーム送出の仕様

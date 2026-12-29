@@ -13,7 +13,7 @@ import struct
 import math
 import machine
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 START_TIME = time.time()
 
 # デフォルトの回線設定
@@ -200,9 +200,9 @@ CADENCE_ON_TICKS    = 40    # 着信ベル ON時間 (1.0秒)
 CADENCE_CYCLE_TICKS = 120   # 着信ベル 全体周期 (3.0秒 = 1秒ON / 2秒OFF)
 DIGIT_END_TICKS     = 12    # 1桁のパルス終了判定 (300ms)
 ONHOOK_TICKS        = 20    # オンフック判定 (500ms)
-DIAL_TIMEOUT_TICKS  = 140   # ダイヤル完了判定 (3.5秒)
+DIAL_TIMEOUT_TICKS       = 140   # ダイヤル完了判定 (3.5秒)
+DIAL_ROUTE_TIMEOUT_TICKS = 120   # 未設定番号ダイヤル時の管理I/F応答待ちタイムアウト (3.0秒)
 TCID_DELAY_TICKS    = 40    # オフフックからTCID読み上げ開始までの待機時間 (1.0秒)
-LED_BLINK_TICKS     = 40    # PILOT LED点滅間隔 (1.0秒)
 CADENCE_PRE_ON_TICKS = 2    # ON再開前のWebUI事前抑止マージン (50ms)
 GC_SAFE_MARGIN_TICKS = 4    # 計画的GCを許可する次期ONまでの最小余裕 (100ms)
 GC_MIN_INTERVAL_MS   = 2000 # 計画的GCの最小実行間隔 (2.0秒)
@@ -234,6 +234,7 @@ _LINE_STATE_CONNECTED = const(5)
 _LINE_STATE_BUSY      = const(6)
 _LINE_STATE_TCID      = const(7)
 _LINE_STATE_PLAYING   = const(8)
+_LINE_STATE_ROUTING   = const(9)
 
 # 現在のシフトレジスタの出力状態を保存するグローバル変数（0x00で初期化）
 current_switch_state = 0x00
@@ -2077,10 +2078,11 @@ class Line:
     STATE_BUSY      = _LINE_STATE_BUSY      # 話中（ビジートーン）
     STATE_TCID      = _LINE_STATE_TCID      # 発信者番号音声読み上げ中 (Talking CID)
     STATE_PLAYING   = _LINE_STATE_PLAYING   # 仮想内線（トーキー）音声再生中
+    STATE_ROUTING   = _LINE_STATE_ROUTING   # 外部ルーティング応答待ち (管理I/F)
 
     _STATE_NAMES = (
         "IDLE", "DIAL_TONE", "DIALING", "CALLING",
-        "RINGING", "CONNECTED", "BUSY", "TCID", "PLAYING",
+        "RINGING", "CONNECTED", "BUSY", "TCID", "PLAYING", "ROUTING",
     )
 
     def __init__(self, line_id, extension, shk_pin, rm_pin, fr_pin, tone_pin, hotline=None, tcid=False):
@@ -2136,6 +2138,9 @@ class Line:
         self.playing_loop = False
         self.pending_action = None      # システム発呼時の応答後アクション
         self.ring_timeout_ticks = 0     # システム着信タイムアウト残tick数
+        self.route_timeout_ticks = 0    # 外部ルーティング応答待ち残tick数
+        self.route_id = None            # 外部ルーティング識別ID
+        self.route_number = ""          # 外部ルーティング対象ダイヤル番号
         self._pbx = None
 
 
@@ -2215,6 +2220,9 @@ class Line:
         self.playing_loop = False
         self.ring_timeout_ticks = 0
         self.pending_action = None
+        self.route_timeout_ticks = 0
+        self.route_id = None
+        self.route_number = ""
 
     def _update_cadence(self):
         if self.state != self.STATE_RINGING:
@@ -2331,6 +2339,12 @@ class Line:
                     self.dial_ticks = 0
                     pbx.handle_dial(self, number)
 
+            # 外部ルーティング応答待ちタイムアウト監視 (3.0秒 = 120 ticks)
+            if self.state == self.STATE_ROUTING and self.route_timeout_ticks > 0:
+                self.route_timeout_ticks -= 1
+                if self.route_timeout_ticks == 0:
+                    pbx.handle_dial_route_timeout(self)
+
             # TCIDバックグラウンド再生の開始・完了監視 (待機1.0秒 = 40 ticks)
             if self.state == self.STATE_TCID:
                 if not self.tcid_started:
@@ -2354,6 +2368,8 @@ class PBX:
         self.virtual_exts = {}
         self.tuning = tuning if isinstance(tuning, dict) else DEFAULT_TUNING.copy()
         self.event_sink = None
+        self.can_route_dial_cb = None
+        self._route_seq = 0
         self.last_gc_ms = time.ticks_ms()
         audio_worker.on_tone_end = self._on_override_tone_end
 
@@ -2448,7 +2464,7 @@ class PBX:
 
         safe_limit = CADENCE_CYCLE_TICKS - GC_SAFE_MARGIN_TICKS
         for l in self.line_list:
-            if l.state in (Line.STATE_TCID, Line.STATE_PLAYING, Line.STATE_DIALING, Line.STATE_CALLING, Line.STATE_BUSY):
+            if l.state in (Line.STATE_TCID, Line.STATE_PLAYING, Line.STATE_DIALING, Line.STATE_CALLING, Line.STATE_BUSY, Line.STATE_ROUTING):
                 return False
             if l.state == Line.STATE_RINGING:
                 if not (CADENCE_ON_TICKS < l.cadence_tick <= safe_limit):
@@ -2565,6 +2581,31 @@ class PBX:
 
         elif atype == "call":
             target = action["target"]
+            if action.get("duplex"):
+                ok, err_or_norm = self._validate_duplex_route(line, target, ignore_line=line)
+                if not ok:
+                    print(f"[PBX] Originate DUPLEX failed on answer ({target}): {err_or_norm}")
+                    self._emit_event("call_result", {
+                        "call_id": call_id,
+                        "type": "call",
+                        "line_id": line.line_id,
+                        "ext": line.extension,
+                        "target": target,
+                        "result": "failed",
+                        "msg": err_or_norm
+                    })
+                    line.set_state(Line.STATE_BUSY)
+                    return
+                self._emit_event("call_result", {
+                    "call_id": call_id,
+                    "type": "call",
+                    "line_id": line.line_id,
+                    "ext": line.extension,
+                    "target": err_or_norm,
+                    "result": "answered"
+                })
+                self._start_duplex_call(line, err_or_norm, call_id=call_id)
+                return
             self._emit_event("call_result", {
                 "call_id": call_id,
                 "type": "call",
@@ -2665,32 +2706,179 @@ class PBX:
         line.set_state(Line.STATE_IDLE)
         line.connected_to = None
 
+    def _resolve_target_line(self, ext=None, line_id=None):
+        """ext または line_id から対象 Line を解決する。(line, err_msg) を返す"""
+        target = None
+        if ext is not None:
+            target = self.lines.get(str(ext).strip())
+        elif line_id is not None:
+            try:
+                target = self._get_line_by_id(int(line_id))
+            except (TypeError, ValueError):
+                return None, "Invalid line_id."
+        if not target:
+            return None, "Target line/extension not found."
+        return target, None
+
+    def _check_stream_port_reserved(self, port, ignore_line=None):
+        """指定UDPポートが仮想内線(VEXT)または他回線の鳴動予約で使用されていればエラー文字列を返す"""
+        sp = audio_worker.stream_provider
+        if sp is None or port is None:
+            return None
+        for vext, vcfg in self.virtual_exts.items():
+            vport = sp.get_stream_port(vcfg.get("file"))
+            if vport == port:
+                return f"UDP:{port} is already reserved by Virtual Ext '{vext}'."
+        for l in self.line_list:
+            if l is ignore_line or l.state != Line.STATE_RINGING or not l.pending_action:
+                continue
+            act = l.pending_action
+            src = act.get("target") if act.get("type") == "call" else act.get("source")
+            if src and sp.get_stream_port(src) == port:
+                return f"UDP:{port} is already reserved by ringing Line-{l.line_id}({l.extension})."
+        return None
+
+    def _validate_duplex_route(self, line, spec, ignore_line=None):
+        """DUPLEX発信/着信の事前検証（Line1..3 / 構文 / Wi-Fi / ACL / 稼働中排他 / VEXT予約競合）"""
+        if not audio_worker.is_duplex_spec(spec):
+            return False, "Target must be DUPLEX:<rx_port>:<tx_host>[:<tx_port>]."
+        ok, err_or_norm = self._validate_media_source(line, spec)
+        if not ok:
+            return False, err_or_norm
+        sp = audio_worker.stream_provider
+        port = sp.get_stream_port(err_or_norm) if sp is not None else None
+        conflict = self._check_stream_port_reserved(port, ignore_line=ignore_line)
+        if conflict:
+            return False, conflict
+        return True, err_or_norm
+
+    def _start_duplex_call(self, line, spec, call_id=None, route_id=None):
+        """検証済み DUPLEX 仕様で双方向UDP通話を開始する"""
+        line.connected_to = None
+        line.set_state(Line.STATE_PLAYING)
+        line.playing_source = spec
+        line.playing_loop = False
+        meta = {"line_id": line.line_id, "ext": line.extension, "vext": None}
+        if call_id is not None:
+            meta["call_id"] = call_id
+        if route_id is not None:
+            meta["route_id"] = route_id
+        if not audio_worker.enqueue_wav(line, spec, meta=meta):
+            line.set_state(Line.STATE_BUSY)
+            return False
+        return True
+
+    def handle_dial_route_timeout(self, line):
+        """未設定番号ダイヤル時の外部ルーティング応答待ちタイムアウト処理"""
+        if line.state != Line.STATE_ROUTING:
+            return
+        num = line.route_number
+        rid = line.route_id
+        print(f"[PBX] Dial route timeout (route_id={rid}) for '{num}' -> NO_ROUTE")
+        self._emit_event("dial_route_result", {
+            "line_id": line.line_id,
+            "ext": line.extension,
+            "route_id": rid,
+            "number": num,
+            "result": "timeout"
+        })
+        self.play_invalid_ext_announce(line)
+
+    def route_dial(self, line_id=None, ext=None, route_id=None, action="", to=None):
+        """管理I/Fからの外部ルーティング応答 (DUPLEX発信 / 拒否) を処理する"""
+        target, err = self._resolve_target_line(ext=ext, line_id=line_id)
+        if err:
+            return False, err
+        if target.state != Line.STATE_ROUTING or not target.is_offhook:
+            return False, f"Line-{target.line_id}({target.extension}) is not waiting for dial route ({target._state_name(target.state)})."
+        try:
+            rid = int(route_id)
+        except (TypeError, ValueError):
+            return False, "Invalid route_id."
+        if target.route_id is None or rid != target.route_id:
+            return False, f"route_id mismatch (expected {target.route_id}, got {rid})."
+
+        act = str(action or "").strip().lower()
+        num = target.route_number
+        if act == "reject":
+            print(f"[PBX] Dial route rejected (route_id={rid}) for '{num}' -> NO_ROUTE")
+            self.play_invalid_ext_announce(target)
+            return True, f"Route {rid} rejected -> NO_ROUTE"
+
+        if act == "duplex":
+            to_str = str(to or "").strip()
+            ok, err_or_norm = self._validate_duplex_route(target, to_str)
+            if not ok:
+                print(f"[PBX] Dial route DUPLEX error (route_id={rid}): {err_or_norm} -> NO_ROUTE")
+                self.play_invalid_ext_announce(target)
+                return False, err_or_norm
+            print(f"[PBX] Dial route DUPLEX (route_id={rid}): Line-{target.line_id}({target.extension}) '{num}' -> '{err_or_norm}'")
+            if not self._start_duplex_call(target, err_or_norm, route_id=rid):
+                self.play_invalid_ext_announce(target)
+                return False, f"Failed to start DUPLEX '{err_or_norm}'."
+            return True, f"Routed Line-{target.line_id}({target.extension}) to '{err_or_norm}'"
+
+        return False, "Invalid action (use 'duplex' or 'reject')."
+
     def handle_dial(self, caller, dialed_ext):
         print(f"[PBX] Line-{caller.line_id}({caller.extension}) DIALED '{dialed_ext}'")
-        if dialed_ext in self.virtual_exts:
-            t_type = "virtual"
-        elif dialed_ext in self.lines:
-            t_type = "physical"
-        else:
-            t_type = "invalid"
-        self._emit_event("dial", {
-            "line_id": caller.line_id,
-            "ext": caller.extension,
-            "number": dialed_ext,
-            "target_type": t_type
-        })
-
         # 仮想内線チェック
         if dialed_ext in self.virtual_exts:
+            self._emit_event("dial", {
+                "line_id": caller.line_id,
+                "ext": caller.extension,
+                "number": dialed_ext,
+                "target_type": "virtual"
+            })
             print(f"[PBX] Virtual Ext '{dialed_ext}' -> '{self.virtual_exts[dialed_ext]['file']}'")
             self.start_virtual_ext(caller, dialed_ext)
             return
 
         # 物理内線チェック
         if dialed_ext not in self.lines:
+            can_route = (
+                caller.line_id in (1, 2, 3)
+                and audio_worker.stream_provider is not None
+                and self.can_route_dial_cb is not None
+                and bool(self.can_route_dial_cb())
+            )
+            if can_route:
+                self._route_seq += 1
+                route_id = self._route_seq
+                caller.connected_to = None
+                caller.set_state(Line.STATE_ROUTING)
+                caller.route_id = route_id
+                caller.route_number = dialed_ext
+                caller.route_timeout_ticks = DIAL_ROUTE_TIMEOUT_TICKS
+                print(f"[PBX] Waiting external route (route_id={route_id}) for '{dialed_ext}'...")
+                self._emit_event("dial", {
+                    "line_id": caller.line_id,
+                    "ext": caller.extension,
+                    "number": dialed_ext,
+                    "target_type": "invalid",
+                    "routing_wait": True,
+                    "route_id": route_id,
+                    "timeout_ms": DIAL_ROUTE_TIMEOUT_TICKS * TICK_MS
+                })
+                return
+
+            self._emit_event("dial", {
+                "line_id": caller.line_id,
+                "ext": caller.extension,
+                "number": dialed_ext,
+                "target_type": "invalid",
+                "routing_wait": False
+            })
             print(f"[PBX] No ROUTE or Invalid Number: {dialed_ext}")
             self.play_invalid_ext_announce(caller)
             return
+
+        self._emit_event("dial", {
+            "line_id": caller.line_id,
+            "ext": caller.extension,
+            "number": dialed_ext,
+            "target_type": "physical"
+        })
 
         callee = self.lines[dialed_ext]
 
@@ -2977,7 +3165,7 @@ class PBX:
         return True, f"Ringing Ext {line.extension} for '{src}' (timeout {t_sec}s)"
 
     def originate_call(self, from_ext, to_ext, timeout=20, call_id=None):
-        """Click-to-Call: from_extを鳴動させ、応答後にto_extへ自動発信する"""
+        """Click-to-Call / 外部着信: from_extを鳴動させ、応答後にto_extまたはDUPLEXへ接続する"""
         f_str = str(from_ext).strip()
         t_str = str(to_ext).strip()
         line = self.lines.get(f_str)
@@ -2985,8 +3173,22 @@ class PBX:
             return False, f"Source extension '{f_str}' not found."
         if line.state != Line.STATE_IDLE or line.is_offhook:
             return False, f"Source extension '{f_str}' is busy ({line._state_name(line.state)})."
+
+        if audio_worker.is_duplex_spec(t_str):
+            ok, err_or_norm = self._validate_duplex_route(line, t_str)
+            if not ok:
+                return False, err_or_norm
+            t_sec = self._clamp_timeout(timeout, 20)
+            self._begin_originate_ring(
+                line,
+                {"type": "call", "target": err_or_norm, "duplex": True, "call_id": call_id},
+                t_sec,
+            )
+            print(f"[PBX] Originate DUPLEX -> Line-{line.line_id}({line.extension}) to '{err_or_norm}' timeout={t_sec}s")
+            return True, f"Ringing Ext {line.extension} for '{err_or_norm}' (timeout {t_sec}s)"
+
         if not t_str.isdigit():
-            return False, "Target extension must be digits only."
+            return False, "Target must be digits only or DUPLEX:<rx_port>:<tx_host>[:<tx_port>]."
         if f_str == t_str:
             return False, "Source and target extensions must be different."
         if t_str not in self.lines and t_str not in self.virtual_exts:
@@ -3003,17 +3205,9 @@ class PBX:
 
     def force_hangup(self, ext=None, line_id=None):
         """指定回線の鳴動キャンセル・通話/再生の強制終了"""
-        target = None
-        if ext is not None:
-            target = self.lines.get(str(ext).strip())
-        elif line_id is not None:
-            try:
-                target = self._get_line_by_id(int(line_id))
-            except (TypeError, ValueError):
-                return False, "Invalid line_id."
-
-        if not target:
-            return False, "Target line/extension not found."
+        target, err = self._resolve_target_line(ext=ext, line_id=line_id)
+        if err:
+            return False, err
 
         if target.state == Line.STATE_IDLE:
             return True, f"Line-{target.line_id}({target.extension}) is already IDLE."
@@ -3054,17 +3248,9 @@ class PBX:
 
     def control_tone(self, line_id=None, ext=None, tone="dt", duration_ms=0):
         """管理I/Fから指定回線へオーバーライドトーンを送出・停止する"""
-        target = None
-        if ext is not None:
-            target = self.lines.get(str(ext).strip())
-        elif line_id is not None:
-            try:
-                target = self._get_line_by_id(int(line_id))
-            except (TypeError, ValueError):
-                return False, "Invalid line_id."
-
-        if not target:
-            return False, "Target line/extension not found."
+        target, err = self._resolve_target_line(ext=ext, line_id=line_id)
+        if err:
+            return False, err
 
         t_str = str(tone or "").strip().lower()
         if t_str in ("off", "stop", "none", ""):

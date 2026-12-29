@@ -273,6 +273,17 @@ class MgmtInterface:
             _close_quiet(self.server_sock)
             self.server_sock = None
 
+    def has_dial_client(self):
+        """認証済みかつ 'dial' イベントを受信可能なクライアントが1件以上接続中ならTrue"""
+        if not self.running or not self.clients:
+            return False
+        for c in self.clients:
+            if not c.authed or c.closed or c.close_after_send:
+                continue
+            if c.subscribed is None or "dial" in c.subscribed:
+                return True
+        return False
+
     # --- PBX / StreamManager からのイベント受信口 ---
     def on_event(self, event_name, data):
         if not self.running or not self.clients:
@@ -589,6 +600,39 @@ class MgmtInterface:
             "to": str(to_ext),
         })
 
+    def _cmd_dial_route(self, client, req_id, req):
+        line_id = req.get("line_id")
+        ext = req.get("ext")
+        if line_id is None and ext is None:
+            self._reply(client, req_id, False, cmd="dial_route", msg="'line_id' or 'ext' is required")
+            return
+        route_id = req.get("route_id")
+        if route_id is None:
+            self._reply(client, req_id, False, cmd="dial_route", msg="'route_id' is required")
+            return
+        action = req.get("action")
+        if not action:
+            self._reply(client, req_id, False, cmd="dial_route", msg="'action' is required")
+            return
+        ok, msg = self.pbx.route_dial(
+            line_id=line_id,
+            ext=ext,
+            route_id=route_id,
+            action=action,
+            to=req.get("to"),
+        )
+        extra = {
+            "route_id": route_id,
+            "action": str(action).strip().lower(),
+        }
+        if line_id is not None:
+            extra["line_id"] = line_id
+        if ext is not None:
+            extra["ext"] = str(ext)
+        if req.get("to") is not None:
+            extra["to"] = str(req.get("to"))
+        self._reply(client, req_id, ok, cmd="dial_route", msg=msg, extra=extra)
+
     def _dispatch_line(self, client, line_str):
         try:
             req = json.loads(line_str)
@@ -639,6 +683,9 @@ class MgmtInterface:
             return
         if cmd == "originate":
             self._cmd_originate(client, req_id, req)
+            return
+        if cmd == "dial_route":
+            self._cmd_dial_route(client, req_id, req)
             return
         if cmd == "hangup":
             ext = req.get("ext")
