@@ -12,6 +12,8 @@ cPythonなので普通のLinuxマシン上で使うことが前提です。
 |ring_and_play.py|特定の内線を鳴らし、応答したら音声ファイルを再生します。||
 |udp_bridge.py|DUPLEXで2つの内線を相互接続する例です。||
 |vext_player.py|特定の内線番号(VEXT)がダイヤルされたら音声ファイルを再生して聴かせるサンプルです。||
-|pbx_bridge.py|2台のPico PBXを相互接続し、内線間でダイヤルして通話できるサンプルです。||
+|pbx_bridge.py|2台のPico PBXを相互接続し、内線間でダイヤルして通話できるサンプルです。|*廃止予定:pbx_routerを使って下さい|
 |test_mgmt_tone.py|Pico PBXの"横入り"トーン再生機能のデモ用です。通話/再生中にトーンを鳴らせます。||
 |pbx_mgmt_test.py|管理IFを使って各種テストが行えます。ゲートウェイ作成の場合にも参考にしてください。||
+|pbx_router.py|複数のPico PBXを跨いでの通話を可能にします||
+
