@@ -15,6 +15,8 @@ from web_ui import (
     _is_would_block,
 )
 
+VERSION = "1.6.0"
+
 _MGMT_MAX_CLIENTS = const(2)
 _MGMT_RX_CHUNK = const(512)
 _MGMT_MAX_LINE_LEN = const(1024)

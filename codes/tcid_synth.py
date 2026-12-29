@@ -4,6 +4,8 @@ import math
 import micropython
 from micropython import const
 
+VERSION = "1.1.0"
+
 FS            = const(8000)
 CENTER        = const(128)
 FADE_SAMPLES  = const(48)     # 6ms @ 8kHz (各桁の先頭・末尾マイクロフェード)

@@ -17,6 +17,8 @@ try:
 except ImportError:
     rp2 = None
 
+VERSION = "1.6.0"
+
 WIFI_CONFIG_FILE = "wifi_config.json"
 _WIFI_CFG_TMP_FILE = ".wifi_config.tmp"
 INDEX_FILE = "index.html"
@@ -1138,6 +1140,7 @@ class WebUI:
             import mgmt_if as _mgmt_if_mod
             self.mgmt = _mgmt_if_mod.create(pbx, self._stream_mgr, cfg, log_fn=_log)
             if self.mgmt:
+                pbx.module_versions["mgmt_if"] = getattr(_mgmt_if_mod, "VERSION", "?")
                 pbx.event_sink = self.mgmt.on_event
                 pbx.can_route_dial_cb = self.mgmt.has_dial_client
                 self._stream_mgr.set_event_callback(self.mgmt.on_event)

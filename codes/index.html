@@ -144,12 +144,18 @@
     </div>
   </header>
 
-  <section class="card">
+<section class="card">
     <div class="sys-grid">
-      <div class="sys-item"><div class="sys-label">Version</div><div class="sys-val" id="sVer">-</div></div>
+      <div class="sys-item" style="cursor:pointer;" onclick="toggleVerDetail()" title="クリックでモジュールバージョンを表示">
+        <div class="sys-label">Version</div>
+        <div class="sys-val"><span id="sVer">-</span> <span id="sVerCaret" style="font-size:0.75rem;color:var(--muted);">▾</span></div>
+      </div>
       <div class="sys-item"><div class="sys-label">Uptime</div><div class="sys-val" id="sUp">-</div></div>
       <div class="sys-item"><div class="sys-label">Free RAM</div><div class="sys-val" id="sRam">-</div></div>
       <div class="sys-item"><div class="sys-label">Audio Core 1</div><div class="sys-val" id="sCore">-</div></div>
+    </div>
+    <div class="sub-section" id="verDetail" style="display:none; margin-top:8px; padding-top:8px;">
+      <div class="item-meta" id="verDetailBody"></div>
     </div>
   </section>
 
@@ -1211,6 +1217,7 @@ async function fetchStatus(manual = false) {
     if (!res.ok || !st) return;
 
     $("sVer").textContent = "v" + st.version;
+    renderModuleVersions(st.versions);
     $("sUp").textContent = fmtUptime(st.uptime);
     $("sRam").textContent = (st.free_ram / 1024).toFixed(1) + " KB";
     $("sCore").textContent = st.audio_core1 ? "RUNNING" : "STOPPED";
@@ -1471,6 +1478,25 @@ async function disableWebConsole() {
   if (!confirm("WebコンソールをOFFにしますか？\n再度有効にするには物理シリアルコンソールまたは wifi_config.json の編集が必要です。")) return;
   await sendTermCmd("SET WEBCON OFF");
   showToast("WebコンソールをOFFにしました", true);
+}
+
+let verDetailOpen = false;
+
+function toggleVerDetail() {
+  verDetailOpen = !verDetailOpen;
+  $("verDetail").style.display = verDetailOpen ? "block" : "none";
+  $("sVerCaret").textContent = verDetailOpen ? "▴" : "▾";
+}
+
+function renderModuleVersions(vers) {
+  const keys = vers ? Object.keys(vers).sort() : [];
+  if (!keys.length) {
+    $("verDetailBody").innerHTML = `<span class="empty-msg">モジュール情報なし</span>`;
+    return;
+  }
+  $("verDetailBody").innerHTML = keys
+    .map(k => `<span>${esc(k)}: <strong>v${esc(vers[k])}</strong></span>`)
+    .join("");
 }
 
 async function refreshAll() {

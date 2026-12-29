@@ -1,6 +1,8 @@
 from machine import Pin, UART
 import os, sys, select
 
+VERSION = "1.6.0"
+
 # UART(シリアルコンソール)設定
 Pin(1, Pin.IN, Pin.PULL_UP)
 uart = UART(0, baudrate=115200, tx=Pin(0), rx=Pin(1), txbuf=2048, rxbuf=256)
@@ -416,6 +418,11 @@ class Console:
         mins, secs = divmod(rem, 60)
 
         print(f"** Pi Pico PBX Ver. {st['version']}")
+        vers = st.get("versions")
+        if vers:
+            ver_str = ", ".join(f"{k}={vers[k]}" for k in sorted(vers.keys()) if k != "main")
+            if ver_str:
+                print(f" Modules: {ver_str}")
         print(f" Uptime {days} days {hours} hours {mins} mins {secs} secs")
         print(f" Free RAM: {st['free_ram']} bytes")
         free_size_kb, total_size_kb = self._get_storage_kb()

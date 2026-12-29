@@ -2370,6 +2370,7 @@ class PBX:
         self.event_sink = None
         self.can_route_dial_cb = None
         self._route_seq = 0
+        self.module_versions = {"main": VERSION}
         self.last_gc_ms = time.ticks_ms()
         audio_worker.on_tone_end = self._on_override_tone_end
 
@@ -3103,6 +3104,7 @@ class PBX:
 
         return {
             "version": VERSION,
+            "versions": self.module_versions,
             "uptime": int(time.time() - START_TIME),
             "free_ram": gc.mem_free(),
             "audio_core1": audio_worker.thread_alive,
@@ -3523,6 +3525,7 @@ pbx = PBX(lines, vext_config, tuning_config)
 console = None
 try:
     import console as _console_mod
+    pbx.module_versions["console"] = getattr(_console_mod, "VERSION", "?")
     console = _console_mod.create(
         pbx,
         audio_worker,
@@ -3564,6 +3567,7 @@ try:
     import tcid_synth as _tcid_synth_mod
     tcid_synth = _tcid_synth_mod.create()
     if tcid_synth:
+        pbx.module_versions["tcid_synth"] = getattr(_tcid_synth_mod, "VERSION", "?")
         audio_worker.set_digit_synth(tcid_synth)
         print("[AUDIO] Loaded TCID formant synth plugin (skipping digit WAV preload)")
 except ImportError:
@@ -3583,6 +3587,7 @@ try:
     gc.collect()
     web_ui = _web_ui_mod.create(pbx, log_fn=print)
     if web_ui:
+        pbx.module_versions["web_ui"] = getattr(_web_ui_mod, "VERSION", "?")
         if console:
             console.web_ui = web_ui  # type:ignore
         web_ui.console = console
