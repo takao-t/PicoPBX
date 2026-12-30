@@ -215,7 +215,7 @@ PULSE_MIN_PERIOD_MS = 40   # パルス間最小周期 (20PPS標準50msに対す�
 
 # --- PWM音声再生 (TCID / トーキー) 用定数 ---
 CARRIER       = 125_000     # PWMキャリア周波数 (125kHz)
-MAXDIGITS     = 8           # 最大読み上げ桁数
+MAXDIGITS     = 12          # 最大読み上げ桁数
 CENTER        = 128         # Unsigned 8-bit の無音（中間）レベル
 FADE_SAMPLES  = 80          # 80サンプル = 10ms (8kHz時) のフェード長
 GAP_SAMPLES   = 240         # 桁間の無音（240サンプル = 30ms)
@@ -429,6 +429,20 @@ _F_OV_OWNED    = const(52)  # [52..55] 1=IDLEからオーバーライド用にPW
 _C_ADC_DC      = const(80)          # [80..82] 各ADC chのDC推定値 (Q8固定小数点)
 _ADC_DC_UNINIT = const(0x10000000)  # 未初期化マーク (MicroPython small int 範囲内)
 
+# --- オーバーライド PCM (TCID 割り込み再生) 用定数・拡張領域 ---
+OV_PCM_SLOT_SIZE   = const(512)  # 512サンプル = 64ms @ 8kHz (4ch×2面 = 4KB)
+
+# ctrl (ptr32, 長さ104) の追加領域 (84..99)
+_C_OV_PCM_OFF      = const(84)   # pcm 配列内のオーバーライド PCM バッファ開始オフセット
+_C_OV_PCM_SLOT_LEN = const(88)   # [88..95] 各ch×2スロットの有効長 (ch*2 + s)
+_C_OV_PCM_IDX      = const(96)   # [96..99] 各chの現在再生インデックス
+
+# flags (ptr8, 長さ76) の追加領域 (56..75)
+_F_OV_PCM          = const(56)   # [56..59] 0=OFF / 1=ON
+_F_OV_PCM_EOF      = const(60)   # [60..63] Core 0 -> Core 1 ストリーム終端
+_F_OV_PCM_RSLOT    = const(64)   # [64..67] Core 1 現在再生スロット (0 or 1)
+_F_OV_PCM_READY    = const(68)   # [68..75] スロット準備完了 (ch*2 + s)
+
 @micropython.viper
 def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # type:ignore
     """Core 1 で全4chのPWM再生と最大3chのADCキャプチャを 8kHz (125us) 同期駆動する"""
@@ -439,6 +453,7 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
     ramp_len: int = ctrl[_C_RAMP_LEN]
     adc_pktsz: int = ctrl[_C_ADC_PKTSZ]
     adc_buf_off: int = ctrl[_C_ADC_BUF_OFF]
+    ov_pcm_off: int = ctrl[_C_OV_PCM_OFF]
     next_t: int = timer[0]
 
     while ctrl[_C_RUNNING] != 0:
@@ -458,8 +473,10 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
             cc_mask: int = ctrl[base + 2]
             cancel: int = int(flags[_F_CANCEL + ch])
             ov_tm: int = int(flags[_F_OV_TONE + ch])
+            ov_pm: int = int(flags[_F_OV_PCM + ch])
             t_mode: int = 0
             t_use_ov: int = 0
+            use_ov_pcm: int = 0
 
             if cancel != 0 and st != _ST_RAMP_DOWN:
                 ctrl[base + 5] = ctrl[base + 3]
@@ -484,7 +501,9 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
                     reg[0] = (reg[0] & cc_mask) | (cc_val << cc_shift)
 
             elif st == _ST_TONE:
-                if ov_tm != _TONE_NONE:
+                if ov_pm != 0:
+                    use_ov_pcm = 1
+                elif ov_tm != _TONE_NONE:
                     t_mode = ov_tm
                     t_use_ov = 1
                 else:
@@ -492,7 +511,7 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
                     if tm != _TONE_NONE:
                         t_mode = tm
                     else:
-                        # IDLE から起動したオーバーライドトーンが終了 → フェードアウト
+                        # IDLE から起動したオーバーライド (トーン/TCID) が終了 → フェードアウト
                         ctrl[base + 5] = ctrl[base + 3]
                         ctrl[base + 4] = 0
                         ctrl[base + 6] = 4
@@ -504,7 +523,9 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
                 if flags[_F_SLOT_READY + slot_i] != 0:
                     flags[_F_UNDERRUN + ch] = 0
                     idx: int = ctrl[base + 7]
-                    if ov_tm != _TONE_NONE:
+                    if ov_pm != 0:
+                        use_ov_pcm = 1
+                    elif ov_tm != _TONE_NONE:
                         t_mode = ov_tm
                         t_use_ov = 1
                     else:
@@ -529,7 +550,9 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
                         if flags[_F_UNDERRUN + ch] == 0:
                             flags[_F_UNDERRUN + ch] = 1
                             ctrl[_C_UNDERRUN] = ctrl[_C_UNDERRUN] + 1
-                        if ov_tm != _TONE_NONE:
+                        if ov_pm != 0:
+                            use_ov_pcm = 1
+                        elif ov_tm != _TONE_NONE:
                             t_mode = ov_tm
                             t_use_ov = 1
                         elif ctrl[base + 3] != center_cc:
@@ -632,6 +655,35 @@ def _audio_viper_loop(ctrl: ptr32, flags: ptr8, pcm: ptr8, tables: ptr16): # typ
                         if rem == 0:
                             flags[_F_OV_TONE + ch] = _TONE_NONE
 
+            # --- オーバーライド PCM (TCID 割り込み) 出力ブロック ---
+            elif use_ov_pcm != 0:
+                oslot: int = int(flags[_F_OV_PCM_RSLOT + ch])
+                oslot_i: int = (ch << 1) + oslot
+                if flags[_F_OV_PCM_READY + oslot_i] != 0:
+                    oidx: int = ctrl[_C_OV_PCM_IDX + ch]
+                    osample: int = int(pcm[ov_pcm_off + (oslot_i << 9) + oidx])
+                    cc_val: int = int(tables[_T_PCM_LUT_OFF + (ch << 8) + osample])
+                    ctrl[base + 3] = cc_val
+                    reg[0] = (reg[0] & cc_mask) | (cc_val << cc_shift)
+                    oidx += 1
+                    if oidx >= ctrl[_C_OV_PCM_SLOT_LEN + oslot_i]:
+                        ctrl[_C_OV_PCM_IDX + ch] = 0
+                        flags[_F_OV_PCM_READY + oslot_i] = 0
+                        oslot_next: int = oslot ^ 1
+                        flags[_F_OV_PCM_RSLOT + ch] = oslot_next
+                        if flags[_F_OV_PCM_EOF + ch] != 0 and flags[_F_OV_PCM_READY + (ch << 1) + oslot_next] == 0:
+                            flags[_F_OV_PCM + ch] = 0
+                    else:
+                        ctrl[_C_OV_PCM_IDX + ch] = oidx
+                else:
+                    if flags[_F_OV_PCM_EOF + ch] != 0:
+                        flags[_F_OV_PCM + ch] = 0
+                    elif ctrl[base + 3] != center_cc:
+                        ctrl[base + 3] = center_cc
+                        reg[0] = (reg[0] & cc_mask) | (center_cc << cc_shift)
+
+        # --- (2) ADC サンプリング処理 (Line 1=ch0, Line 2=ch1, Line 3=ch2) ---
+        # (※ここから下は既存コードと完全同一のため省略せずそのまま維持してください)
         # --- (2) ADC サンプリング処理 (Line 1=ch0, Line 2=ch1, Line 3=ch2) ---
         for ach in range(3):
             adc_mode: int = int(flags[_F_ADC_ENABLE + ach])
@@ -942,9 +994,10 @@ class AudioWorker:
         self.chunk_size = chunk_size
         self.max_concurrent = max(1, min(AUDIO_MAX_CH, max_concurrent))
 
-        # Core 0 / Core 1 共有の固定配列 (ADC 領域込みで拡張)
+        # Core 0 / Core 1 共有の固定配列 (ADC + オーバーライドPCM領域込み)
         adc_buf_off = AUDIO_MAX_CH * 2 * chunk_size
-        self._ctrl = array("I", [0] * 84)
+        ov_pcm_off = adc_buf_off + ADC_MAX_CH * ADC_NUM_SLOTS * ADC_PKT_SIZE
+        self._ctrl = array("I", [0] * 104)
         self._ctrl[_C_TIMER_ADDR] = _TIMERAWL_ADDR
         self._ctrl[_C_CHUNK_SIZE] = chunk_size
         self._ctrl[_C_PERIOD_US] = 125
@@ -952,14 +1005,15 @@ class AudioWorker:
         self._ctrl[_C_ADC_BASE] = _ADC_BASE
         self._ctrl[_C_ADC_PKTSZ] = ADC_PKT_SIZE
         self._ctrl[_C_ADC_BUF_OFF] = adc_buf_off
+        self._ctrl[_C_OV_PCM_OFF] = ov_pcm_off
         for ach in range(ADC_MAX_CH):
             self._ctrl[_C_ADC_AIN + ach] = ach
             self._ctrl[_C_ADC_GAIN + ach] = ADC_GAIN_Q4
             self._ctrl[_C_ADC_DC + ach] = _ADC_DC_UNINIT
 
-        self._flags = bytearray(56)
+        self._flags = bytearray(76)
 
-        self._pcm = bytearray(adc_buf_off + ADC_MAX_CH * ADC_NUM_SLOTS * ADC_PKT_SIZE)
+        self._pcm = bytearray(ov_pcm_off + AUDIO_MAX_CH * 2 * OV_PCM_SLOT_SIZE)
         self._pcm_mv = memoryview(self._pcm)
 
         # 通常再生用 (2048B) と DUPLEX 低遅延再生用 (512B) の memoryview を事前確保
@@ -988,6 +1042,15 @@ class AudioWorker:
                 for s in range(ADC_NUM_SLOTS)
             )
             for ch in range(ADC_MAX_CH)
+        ]
+
+        # オーバーライド PCM (4ch × 2スロット × 512B) の memoryview を事前確保
+        self._ov_slot_mvs = [
+            (
+                self._pcm_mv[ov_pcm_off + (ch * 2) * OV_PCM_SLOT_SIZE : ov_pcm_off + (ch * 2 + 1) * OV_PCM_SLOT_SIZE],
+                self._pcm_mv[ov_pcm_off + (ch * 2 + 1) * OV_PCM_SLOT_SIZE : ov_pcm_off + (ch * 2 + 2) * OV_PCM_SLOT_SIZE],
+            )
+            for ch in range(AUDIO_MAX_CH)
         ]
 
         # GPIO 26/27/28 のアナログ入力パッド設定 & ADC ペリフェラル初期化
@@ -1073,6 +1136,21 @@ class AudioWorker:
         self._ch_ov_tone = [None] * AUDIO_MAX_CH   # 鳴動中のトーン名 ("dt"/"bt"/"rbt" または None)
         self._ch_ov_line = [None] * AUDIO_MAX_CH   # 対象 Line オブジェクト
         self.on_tone_end = None                    # コールバック: fn(line, tone_name, reason)
+
+        self._ch_ov_digits = [None] * AUDIO_MAX_CH       # 読み上げ中の数字列 (または None)
+        self._ch_ov_digits_line = [None] * AUDIO_MAX_CH  # 対象 Line オブジェクト
+        self._ov_write_slot = [0] * AUDIO_MAX_CH
+        self._ov_stream_done = [True] * AUDIO_MAX_CH
+        self._ov_reader = [None] * AUDIO_MAX_CH
+        self._ov_items = [None] * AUDIO_MAX_CH
+        self._ov_item_idx = [0] * AUDIO_MAX_CH
+        self._ov_file = [None] * AUDIO_MAX_CH
+        self._ov_mem_mv = [None] * AUDIO_MAX_CH
+        self._ov_seg_len = [0] * AUDIO_MAX_CH
+        self._ov_seg_pos = [0] * AUDIO_MAX_CH
+        self._ov_fade_len = [0] * AUDIO_MAX_CH
+        self._ov_gap_rem = [0] * AUDIO_MAX_CH
+        self.on_tcid_end = None                          # コールバック: fn(line, digits, reason)
 
     # ストリームプロバイダ登録・判定ヘルパー
     def set_stream_provider(self, provider):
@@ -1278,6 +1356,8 @@ class AudioWorker:
         any_active = False
         for ch in range(AUDIO_MAX_CH):
             self._close_ch_stream(ch)
+            self._flags[_F_OV_PCM + ch] = 0
+            self._close_ov_stream(ch)
             st = self._flags[_F_STATE + ch]
             if st in (_ST_RAMP_UP, _ST_PLAY, _ST_TONE, _ST_RAMP_DOWN):
                 self._ch_cancelled[ch] = True
@@ -1564,9 +1644,19 @@ class AudioWorker:
         self._flags[_F_OV_TONE + ch] = _TONE_NONE
         self._flags[_F_OV_OWNED + ch] = 0
         self._ctrl[_C_OV_BASE + (ch << 2) + 3] = 0
+        was_ov_pcm = (self._flags[_F_OV_PCM + ch] != 0)
+        self._flags[_F_OV_PCM + ch] = 0
+        self._flags[_F_OV_PCM_EOF + ch] = 0
+        self._flags[_F_OV_PCM_RSLOT + ch] = 0
+        self._flags[_F_OV_PCM_READY + (ch << 1)] = 0
+        self._flags[_F_OV_PCM_READY + (ch << 1) + 1] = 0
+        self._ctrl[_C_OV_PCM_IDX + ch] = 0
+        self._close_ov_stream(ch)
         self._flags[_F_STATE + ch] = _ST_IDLE
         if self._ch_ov_tone[ch] is not None:
             self._notify_ov_tone_end(ch, "cancelled" if was_ov_running else "completed")
+        if self._ch_ov_digits[ch] is not None:
+            self._notify_ov_digits_end(ch, "cancelled" if was_ov_pcm else "completed")
 
     def _active_count(self):
         cnt = 0
@@ -1630,10 +1720,33 @@ class AudioWorker:
         2. 再生中チャンネルの空きスロットをラウンドロビンで最大1スロット補充する。
         3. 同時再生数に空きがあれば保留キューから最大1件を開始する。
         """
-        # --- (0) オーバーライドトーンの自動停止検知 ---
+        # --- (0) オーバーライドトーン / TCID の自動停止検知と先読み補充 ---
         for ch in range(AUDIO_MAX_CH):
             if self._ch_ov_tone[ch] is not None and self._flags[_F_OV_TONE + ch] == _TONE_NONE:
                 self._notify_ov_tone_end(ch, "completed")
+            if self._ch_ov_digits[ch] is not None and self._flags[_F_OV_PCM + ch] == 0:
+                self._close_ov_stream(ch)
+                self._notify_ov_digits_end(ch, "completed")
+            elif self._flags[_F_OV_PCM + ch] != 0 and not self._ov_stream_done[ch]:
+                wslot = self._ov_write_slot[ch]
+                oslot_i = (ch << 1) + wslot
+                if self._flags[_F_OV_PCM_READY + oslot_i] == 0:
+                    try:
+                        written, is_eof = self._fill_ov_slot(ch, wslot)
+                        if self._flags[_F_OV_PCM + ch] == 0:
+                            self._close_ov_stream(ch)
+                        else:
+                            if written > 0:
+                                self._ctrl[_C_OV_PCM_SLOT_LEN + oslot_i] = written
+                                self._flags[_F_OV_PCM_READY + oslot_i] = 1
+                                self._ov_write_slot[ch] = wslot ^ 1
+                            if is_eof:
+                                self._flags[_F_OV_PCM_EOF + ch] = 1
+                                self._close_ov_stream(ch)
+                    except Exception as e:
+                        print(f"[AUDIO] Override TCID read error on ch{ch + 1}: {e}")
+                        self._flags[_F_OV_PCM_EOF + ch] = 1
+                        self._close_ov_stream(ch)
 
         # --- (A) 完了済みチャンネルの後始末 ---
         for ch in range(AUDIO_MAX_CH):
@@ -1702,6 +1815,12 @@ class AudioWorker:
         self._flags[_F_OV_TONE + ch] = _TONE_NONE
         if self._ch_ov_tone[ch] is not None:
             self._notify_ov_tone_end(ch, "cancelled" if was_ov_running else "completed")
+        was_ov_pcm = (self._flags[_F_OV_PCM + ch] != 0)
+        self._flags[_F_OV_PCM + ch] = 0
+        self._flags[_F_OV_PCM_EOF + ch] = 1
+        self._close_ov_stream(ch)
+        if self._ch_ov_digits[ch] is not None:
+            self._notify_ov_digits_end(ch, "cancelled" if was_ov_pcm else "completed")
         st = self._flags[_F_STATE + ch]
         if st == _ST_IDLE:
             self._close_ch_stream(ch)
@@ -1761,6 +1880,7 @@ class AudioWorker:
                 and not self._ch_is_duplex[ch]
                 and not self._ch_is_synth[ch]
                 and self._flags[_F_OV_TONE + ch] == _TONE_NONE
+                and self._flags[_F_OV_PCM + ch] == 0
             ):
                 continue
             return False
@@ -2022,6 +2142,13 @@ class AudioWorker:
             self._flags[_F_OV_TONE + ch] = _TONE_NONE
             self._notify_ov_tone_end(ch, "replaced" if was_running else "completed")
 
+        if self._ch_ov_digits[ch] is not None:
+            was_pcm = (self._flags[_F_OV_PCM + ch] != 0)
+            self._flags[_F_OV_PCM + ch] = 0
+            self._flags[_F_OV_PCM_EOF + ch] = 1
+            self._close_ov_stream(ch)
+            self._notify_ov_digits_end(ch, "replaced" if was_pcm else "completed")
+
         # 終了直前なら完了を待ってクリーンに開始する
         if self._flags[_F_STATE + ch] == _ST_RAMP_DOWN and self.thread_alive:
             t0 = time.ticks_ms()
@@ -2062,6 +2189,242 @@ class AudioWorker:
         self._flags[_F_OV_TONE + ch] = _TONE_NONE
         if self._ch_ov_tone[ch] is not None:
             self._notify_ov_tone_end(ch, "stopped" if was_running else "completed")
+
+    def _notify_ov_digits_end(self, ch, reason):
+        """オーバーライド TCID 終了をクリアしてコールバックへ通知する (Core 0専用)"""
+        digits = self._ch_ov_digits[ch]
+        line = self._ch_ov_digits_line[ch]
+        self._ch_ov_digits[ch] = None
+        self._ch_ov_digits_line[ch] = None
+        if digits is not None and line is not None and self.on_tcid_end is not None:
+            try:
+                self.on_tcid_end(line, digits, reason)
+            except Exception as e:
+                print(f"[AUDIO] tcid_end callback error: {e}")
+
+    def _close_ov_stream(self, ch):
+        """オーバーライド TCID 用のリーダー・ファイルハンドルを解放する"""
+        reader = self._ov_reader[ch]
+        if reader is not None:
+            try:
+                reader.close()
+            except Exception:
+                pass
+            self._ov_reader[ch] = None
+        f = self._ov_file[ch]
+        if f is not None:
+            try:
+                f.close()
+            except OSError:
+                pass
+            self._ov_file[ch] = None
+        self._ov_mem_mv[ch] = None
+        self._ov_items[ch] = None
+        self._ov_item_idx[ch] = 0
+        self._ov_seg_len[ch] = 0
+        self._ov_seg_pos[ch] = 0
+        self._ov_fade_len[ch] = 0
+        self._ov_gap_rem[ch] = 0
+        self._ov_stream_done[ch] = True
+
+    def _init_ov_digits(self, ch, digits_str):
+        """オーバーライド TCID 用の数字ストリームを初期化する"""
+        self._close_ov_stream(ch)
+        if self.digit_synth is not None:
+            self._ov_reader[ch] = self.digit_synth.open_digits(digits_str)
+            self._ov_items[ch] = None
+        else:
+            items = []
+            cache = self._digit_cache
+            for d in digits_str:
+                cached = cache.get(d)
+                items.append(cached if cached is not None else ("digit" + d + ".wav"))
+            self._ov_items[ch] = items
+        self._ov_item_idx[ch] = 0
+        self._ov_write_slot[ch] = 0
+        self._ov_stream_done[ch] = False
+
+    def _fill_ov_slot(self, ch, slot_idx):
+        """オーバーライド TCID の指定スロット (512B) へ PCM を充填する"""
+        mv = self._ov_slot_mvs[ch][slot_idx]
+        reader = self._ov_reader[ch]
+        if reader is not None:
+            return reader.read_pcm(mv)
+
+        cap = OV_PCM_SLOT_SIZE
+        written = 0
+        while written < cap:
+            gap_rem = self._ov_gap_rem[ch]
+            if gap_rem > 0:
+                take = cap - written
+                if take > gap_rem:
+                    take = gap_rem
+                if take > len(self._silence_mv):
+                    take = len(self._silence_mv)
+                mv[written : written + take] = self._silence_mv[:take]
+                written += take
+                self._ov_gap_rem[ch] = gap_rem - take
+                continue
+
+            if self._ov_file[ch] is None and self._ov_mem_mv[ch] is None:
+                items = self._ov_items[ch]
+                idx = self._ov_item_idx[ch]
+                if not items or idx >= len(items):
+                    break
+                item = items[idx]
+                self._ov_item_idx[ch] = idx + 1
+
+                if isinstance(item, str):
+                    f = open(item, "rb")
+                    try:
+                        seg_len = _find_wav_data_chunk(f)
+                    except Exception:
+                        f.close()
+                        raise
+                    if seg_len <= 0:
+                        f.close()
+                        self._ov_gap_rem[ch] = GAP_SAMPLES
+                        continue
+                    self._ov_file[ch] = f
+                    self._ov_seg_len[ch] = seg_len
+                    self._ov_seg_pos[ch] = 0
+                    self._ov_fade_len[ch] = min(FADE_SAMPLES, seg_len // 2)
+                else:
+                    seg_len = len(item)
+                    if seg_len <= 0:
+                        self._ov_gap_rem[ch] = GAP_SAMPLES
+                        continue
+                    self._ov_mem_mv[ch] = item
+                    self._ov_seg_len[ch] = seg_len
+                    self._ov_seg_pos[ch] = 0
+                    self._ov_fade_len[ch] = 0
+
+            seg_pos = self._ov_seg_pos[ch]
+            seg_len = self._ov_seg_len[ch]
+            rem = seg_len - seg_pos
+            to_read = cap - written
+            if to_read > rem:
+                to_read = rem
+
+            mem_src = self._ov_mem_mv[ch]
+            if mem_src is not None:
+                mv[written : written + to_read] = mem_src[seg_pos : seg_pos + to_read]
+                n = to_read
+            else:
+                n = self._ov_file[ch].readinto(mv[written : written + to_read])
+                if not n:
+                    raise ValueError("Unexpected EOF")
+                _apply_segment_fade(mv, written, n, seg_pos, seg_len, self._ov_fade_len[ch])
+
+            seg_pos += n
+            self._ov_seg_pos[ch] = seg_pos
+            written += n
+
+            if seg_pos >= seg_len:
+                if self._ov_file[ch] is not None:
+                    self._ov_file[ch].close()
+                    self._ov_file[ch] = None
+                self._ov_mem_mv[ch] = None
+                self._ov_gap_rem[ch] = GAP_SAMPLES
+
+        items = self._ov_items[ch]
+        is_eof = (
+            self._ov_file[ch] is None
+            and self._ov_mem_mv[ch] is None
+            and self._ov_gap_rem[ch] == 0
+            and (not items or self._ov_item_idx[ch] >= len(items))
+        )
+        return written, is_eof
+
+    def _wait_ramp_down_if_needed(self, ch):
+        """フェードアウト直前なら完了を待ってクリーンな状態にする"""
+        if self._flags[_F_STATE + ch] == _ST_RAMP_DOWN and self.thread_alive:
+            t0 = time.ticks_ms()
+            while self._flags[_F_STATE + ch] == _ST_RAMP_DOWN:
+                if time.ticks_diff(time.ticks_ms(), t0) >= 100:
+                    break
+                time.sleep_ms(1)
+        if self._flags[_F_STATE + ch] == _ST_FINISHED:
+            self._finalize_channel(ch, notify_completed=True)
+
+    def start_override_digits(self, line, digits):
+        """現在の再生/通話を維持したまま数字列を差し込み読み上げする (Core 0専用)"""
+        digits_str = str(digits)[:MAXDIGITS]
+        if not digits_str:
+            return False
+
+        ch = self._ch_index(line)
+
+        # 既存のオーバーライドトーン・オーバーライド TCID があれば排他停止
+        ov_base = _C_OV_BASE + (ch << 2)
+        self._ctrl[ov_base + 3] = 0
+        if self._ch_ov_tone[ch] is not None:
+            was_tone = (self._flags[_F_OV_TONE + ch] != _TONE_NONE)
+            self._flags[_F_OV_TONE + ch] = _TONE_NONE
+            self._notify_ov_tone_end(ch, "replaced" if was_tone else "completed")
+        if self._ch_ov_digits[ch] is not None:
+            was_pcm = (self._flags[_F_OV_PCM + ch] != 0)
+            self._flags[_F_OV_PCM + ch] = 0
+            self._flags[_F_OV_PCM_EOF + ch] = 1
+            self._close_ov_stream(ch)
+            self._notify_ov_digits_end(ch, "replaced" if was_pcm else "completed")
+
+        self._wait_ramp_down_if_needed(ch)
+
+        try:
+            self._init_ov_digits(ch, digits_str)
+            written, is_eof = self._fill_ov_slot(ch, 0)
+        except Exception as e:
+            print(f"[AUDIO] Override TCID init error on Line-{line.line_id}: {e}")
+            self._close_ov_stream(ch)
+            return False
+
+        if written <= 0:
+            self._close_ov_stream(ch)
+            return False
+
+        # スロット充填中に元音声が終わった場合に備えて再確認
+        self._wait_ramp_down_if_needed(ch)
+
+        slot0 = ch << 1
+        self._ctrl[_C_OV_PCM_IDX + ch] = 0
+        self._ctrl[_C_OV_PCM_SLOT_LEN + slot0] = written
+        self._ctrl[_C_OV_PCM_SLOT_LEN + slot0 + 1] = 0
+        self._flags[_F_OV_PCM_RSLOT + ch] = 0
+        self._flags[_F_OV_PCM_READY + slot0] = 1
+        self._flags[_F_OV_PCM_READY + slot0 + 1] = 0
+        self._flags[_F_OV_PCM_EOF + ch] = 1 if is_eof else 0
+        self._ov_write_slot[ch] = 1
+        if is_eof:
+            self._close_ov_stream(ch)
+
+        self._ch_ov_digits[ch] = digits_str
+        self._ch_ov_digits_line[ch] = line
+
+        st = self._flags[_F_STATE + ch]
+        if st == _ST_IDLE:
+            self._setup_pwm_channel(ch, line, param6=0)
+            self._ch_line[ch] = line
+            self._ch_cancelled[ch] = False
+            self._flags[_F_CANCEL + ch] = 0
+            self._flags[_F_EOF + ch] = 0
+            self._flags[_F_TONE_MODE + ch] = _TONE_NONE
+            self._flags[_F_OV_OWNED + ch] = 1
+            self._flags[_F_OV_PCM + ch] = 1
+            self._flags[_F_STATE + ch] = _ST_RAMP_UP
+        else:
+            self._flags[_F_OV_PCM + ch] = 1
+        return True
+
+    def stop_override_digits(self, line):
+        """オーバーライド TCID を停止し、元の再生または無音へ戻す (Core 0専用)"""
+        ch = self._ch_index(line)
+        was_running = (self._flags[_F_OV_PCM + ch] != 0)
+        self._flags[_F_OV_PCM + ch] = 0
+        self._flags[_F_OV_PCM_EOF + ch] = 1
+        self._close_ov_stream(ch)
+        if self._ch_ov_digits[ch] is not None:
+            self._notify_ov_digits_end(ch, "stopped" if was_running else "completed")
 
 # グローバル音声ワーカーインスタンス (max_concurrent=で同時再生可能数を指定)
 audio_worker = AudioWorker(chunk_size=AUDIO_CHUNK_SIZE, max_concurrent=4)
@@ -2373,6 +2736,7 @@ class PBX:
         self.module_versions = {"main": VERSION}
         self.last_gc_ms = time.ticks_ms()
         audio_worker.on_tone_end = self._on_override_tone_end
+        audio_worker.on_tcid_end = self._on_override_tcid_end
 
         for line in self.line_list:
             line._pbx = self
@@ -3283,6 +3647,39 @@ class PBX:
             "line_id": line.line_id,
             "ext": line.extension,
             "tone": tone_name,
+            "reason": reason,
+        })
+
+    def control_tcid(self, line_id=None, ext=None, digits=""):
+        """管理I/Fから指定回線へオーバーライド数字読み上げ(TCID)を送出・停止する"""
+        target, err = self._resolve_target_line(ext=ext, line_id=line_id)
+        if err:
+            return False, err
+
+        d_str = str(digits if digits is not None else "").strip()
+        if d_str.lower() in ("off", "stop", "none", ""):
+            audio_worker.stop_override_digits(target)
+            return True, f"Stopped override TCID on Line-{target.line_id}({target.extension})."
+
+        if not target.is_offhook:
+            return False, f"Line-{target.line_id}({target.extension}) is on-hook."
+
+        if not d_str.isdigit():
+            return False, "digits must contain digits only (or 'stop')."
+
+        if len(d_str) > MAXDIGITS:
+            return False, f"digits length exceeds max ({MAXDIGITS})."
+
+        if not audio_worker.start_override_digits(target, d_str):
+            return False, f"Failed to start TCID '{d_str}' on Line-{target.line_id}({target.extension})."
+
+        return True, f"Playing TCID '{d_str}' on Line-{target.line_id}({target.extension})."
+
+    def _on_override_tcid_end(self, line, digits, reason):
+        self._emit_event("tcid_end", {
+            "line_id": line.line_id,
+            "ext": line.extension,
+            "digits": digits,
             "reason": reason,
         })
 

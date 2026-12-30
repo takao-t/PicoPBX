@@ -712,6 +712,22 @@ class MgmtInterface:
             )
             self._reply(client, req_id, ok, cmd="tone", msg=msg)
             return
+        if cmd == "tcid":
+            ext = req.get("ext")
+            line_id = req.get("line_id")
+            if ext is None and line_id is None:
+                self._reply(client, req_id, False, cmd="tcid", msg="'ext' or 'line_id' is required")
+                return
+            if "digits" not in req:
+                self._reply(client, req_id, False, cmd="tcid", msg="'digits' is required")
+                return
+            ok, msg = self.pbx.control_tcid(
+                line_id=line_id,
+                ext=ext,
+                digits=req.get("digits", ""),
+            )
+            self._reply(client, req_id, ok, cmd="tcid", msg=msg)
+            return
 
         self._reply(client, req_id, False, cmd=cmd or None, msg=f"Unknown command: '{cmd}'")
 

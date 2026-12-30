@@ -105,13 +105,14 @@ JSON
 | `dial_route` | 未設定番号ダイヤルの外部ルーティング応答 | `line_id` (int) または `ext` (string), `*route_id` (int), `*action` (string: `"duplex"` / `"reject"`), `to` (string, `duplex` 時必須) | `ROUTING` 状態で応答待ちの回線に対し、`action: "duplex"` で双方向 UDP 発信を開始、`action: "reject"` で即座に `NO_ROUTE` へ移行。`duplex` 指定時の検証エラー時もエラーを返し `NO_ROUTE` へ移行。 |
 | `hangup` | 鳴動キャンセル・強制切断 | `ext` (string) または `line_id` (int) | システム着信中なら IDLE に戻し `call_result` (`cancelled`) を発火。通話/再生/ルーティング待ち中なら切断（通話相手も解放）。 |
 | `tone` | オーバーライドトーン送出・停止 | `ext` (string) または `line_id` (int), `tone` (string, 既定 `"dt"`), `duration_ms` (int, 既定 `0`, `0` または `50..60000`) | オフフック中の回線に対し、既存の再生（WAV/TCID/STREAM/DUPLEX）や通話を維持したままトーンを差し込み出力。停止後は元の再生/通話へ復帰（オンフック中はエラー）。 |
+| `tcid` | オーバーライド数字読み上げ（TCID）送出・停止 | `ext` (string) または `line_id` (int), `*digits` (string: 数字 1〜12 桁 または `"stop"` 等) | オフフック中の回線に対し、既存の再生（WAV/TCID/STREAM/DUPLEX）や通話を維持したまま数字列を割り込み読み上げ。完了・停止後は元の再生/通話へ復帰（オンフック中はエラー）。`tone` とは相互排他。 |
 
 - `ring_play` の `source` 指定形式
   - WAV ファイル: `"alarm.wav"`
   - UDP ストリーム: `"STREAM:5001"`（`loop` 指定は無効）
   - 双方向 UDP 通話: `"DUPLEX:<rx_port>:<tx_host>[:<tx_port>]"`（Line 1〜3 のみ対応、`loop` 指定は無効）
   - 登録済み仮想内線: `"303"`
-  - 数字読み上げ: `"DIGITS:1234"`（最大 8 桁）
+  - 数字読み上げ: `"DIGITS:1234"`（最大 12 桁）
 
 - `originate` の `to` 指定形式（DUPLEX 外部着信）
   - 物理/仮想内線番号（数字のみ）のほか、双方向 UDP 通話 `"DUPLEX:<rx_port>:<tx_host>[:<tx_port>]"` を指定可能。
@@ -140,6 +141,13 @@ JSON
   - `duration_ms`: `0` は明示停止まで継続、`50..60000` は指定ミリ秒経過後に自動停止。
   - 再生中の扱い: WAV / TCID / STREAM / DUPLEX 再生中は裏で再生が進行し続け（ミュート扱い）、トーン停止後に現在位置へ復帰（DUPLEX の上り送信は継続）。
 
+  - `tcid` のパラメータ仕様
+  - `digits` の指定値
+    - 数字読み上げ: 数字のみ 1〜12 桁（例: `"090123456789"`）。`tcid_synth` 有効時は合成音声、無効時は `digit0.wav`〜`digit9.wav` を使用。
+    - 停止: `"stop"` / `"off"` / `"none"` / `""`
+  - 再生中の扱い: WAV / TCID / STREAM / DUPLEX 再生中は裏で再生が進行し続け（ミュート扱い）、読み上げ完了・停止後に現在位置へ復帰（DUPLEX の上り送信は継続）。
+  - `tone` との排他: 同一回線でオーバーライドトーンと競合した場合は後から指示された方が優先され、先行側は `reason: "replaced"` で終了する。
+
 ### イベントリファレンス（PBX → Client）
 
 | イベント名 | 発火タイミング | 主なペイロードとクライアント側の利用ポイント |
@@ -152,7 +160,8 @@ JSON
 | `stream_open` | UDP リスナー開始時 | `port`, `listeners`, `first` (bool), `duplex` (bool), `tx_host` / `tx_port` (DUPLEX 時), `line_id`, `ext`, `vext` (直接指定時は `null`), `call_id` (`ring_play` / `originate` 経由時), `route_id` (`dial_route` 経由時)。`first: true` を音声配信の開始トリガーに使う。 |
 | `stream_close` | UDP リスナー終了時 | `port`, `listeners`, `last` (bool), `duplex` (bool), `line_id`, `ext`, `vext`, `call_id` / `route_id` (経由時のみ)。オンフック、EOF 完了、`hangup` 等で発火。`last: true` を配信停止トリガーに使う。 |
 | `call_result` | `ring_play` / `originate` 結果確定時 | `call_id`, `type` (`"play"` / `"call"`), `line_id`, `ext`, `source` (または `target`), `result` (`"answered"` / `"no_answer"` / `"cancelled"` / `"failed"`), `msg` (`"failed"` 時のみ)。`originate` DUPLEX で応答時に競合等が発生した場合は `"failed"` となる。 |
-| `tone_end` | オーバーライドトーン終了時 | `line_id`, `ext`, `tone` (`"dt"` / `"bt"` / `"rbt"`), `reason` (`"completed"` / `"stopped"` / `"cancelled"` / `"replaced"`)。時間指定の完了、明示停止、オンフック・状態遷移・元音声終了による中断、別トーンでの上書き時に発火。 |
+| `tone_end` | オーバーライドトーン終了時 | `line_id`, `ext`, `tone` (`"dt"` / `"bt"` / `"rbt"`), `reason` (`"completed"` / `"stopped"` / `"cancelled"` / `"replaced"`)。時間指定の完了、明示停止、オンフック・状態遷移・元音声終了による中断、別トーンまたはtcidでの上書き時に発火。 |
+| `tcid_end` | オーバーライド TCID 終了時 | `line_id`, `ext`, `digits`, `reason` (`"completed"` / `"stopped"` / `"cancelled"` / `"replaced"`)。読み上げ完了、明示停止、オンフック・状態遷移・元音声終了による中断、別 `tcid` または `tone` での上書き時に発火。 |
 
 ### UDP 音声ストリーム送出の仕様
 クライアント（または連携サーバー）から PBX へ音声を流し込む際の仕様です。
