@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
 Pico 2W Analog PBX ネットワーク連動ルータ (pbx_router.py)
+TCID (Talking CID: 音声読み上げ発信者番号通知) 対応版
 
 動作環境: Linux 上の標準 CPython 3.8+ (追加パッケージ不要 / 標準ライブラリのみ)
 """
@@ -51,6 +52,10 @@ PBX_CONFIGS: List[Dict[str, Any]] = [
     #     "local_ip": None,
     # },
 ]
+
+# TCID (Talking CID: 音声読み上げ発信者番号通知) 設定
+TCID = True
+TCIDDELAY = 1.0  # 着信側が受話器を上げてから TCID 再生開始までの遅延時間 (秒)
 
 # UDP リレー用ポート自動採番範囲 (1024..65535 の範囲内で指定)
 # 1通話につき 2 ポート (発信側 PBX 用 + 着信側 PBX 用) を消費します
@@ -183,7 +188,7 @@ class UdpRelayPair:
     addr_a: Tuple[str, int]  # 発信側 PBX の (host, rx_port)
     sock_b: socket.socket
     addr_b: Tuple[str, int]  # 着信側 PBX の (host, rx_port)
-    active: bool = False     # False の間 (呼出中) は受信パケットを読み捨てる
+    active: bool = False     # False の間 (呼出中 / TCID 再生中) は受信パケットを読み捨てる
     a_to_b_pkts: int = 0
     b_to_a_pkts: int = 0
 
@@ -250,7 +255,6 @@ class UdpRelayManager:
             try:
                 readable, _, _ = select.select(rlist_in, [], [], 0.02)
             except (OSError, ValueError):
-                # ソケットがクローズされた直後のレースは無視して再ループ
                 continue
 
             for sock in readable:
@@ -268,7 +272,7 @@ class UdpRelayManager:
                     if not data:
                         break
                     if not pair.active:
-                        # 呼出中 (RBT 鳴動中) はソケットバッファを溜めないよう読み捨てる
+                        # 呼出中・TCID 再生中はソケットバッファを溜めないよう読み捨てる
                         continue
                     try:
                         if is_from_a:
@@ -319,7 +323,6 @@ class PbxClient:
         self._req_lock = threading.Lock()
         self._req_seq = 0
         self._pending: Dict[int, queue.Queue] = {}
-        self._hello_q: queue.Queue = queue.Queue()
 
         # stat から取得した最新情報
         self.physical_lines: Dict[str, Dict[str, Any]] = {}  # ext -> line dict
@@ -429,14 +432,6 @@ class PbxClient:
         else:
             self.local_ip = self._configured_local_ip
 
-        # hello 待機用キューをクリア
-        while not self._hello_q.empty():
-            try:
-                self._hello_q.get_nowait()
-            except queue.Empty:
-                break
-
-        # 認証を別スレッドで行わず、受信ループを開始する前に hello / auth を同期処理する
         buf = bytearray()
         hello = self._read_until_hello(sock, buf, timeout=5.0)
         if hello is None:
@@ -447,7 +442,6 @@ class PbxClient:
             f"auth_required={hello.get('auth_required')}, local_ip={self.local_ip})"
         )
 
-        # 認証が必要な場合、またはトークン指定がある場合は auth 送信
         if hello.get("auth_required") or self.token:
             if hello.get("auth_required") and not self.token:
                 raise RuntimeError("PBX requires auth token, but token is empty")
@@ -459,7 +453,6 @@ class PbxClient:
         self._connected_ev.set()
         self._on_connected(self.name)
 
-        # 本受信ループ
         while not self._stop_ev.is_set():
             try:
                 chunk = sock.recv(4096)
@@ -590,9 +583,10 @@ class CallSession:
     call_id: str
     port_b: int
     sock_b: socket.socket
-    # 状態: "RINGING" | "CONNECTED" | "CLOSED"
+    # 状態: "RINGING" | "TCID_DELAY" | "TCID_PLAYING" | "CONNECTED" | "CLOSED"
     state: str = "RINGING"
     rbt_playing: bool = False
+    tcid_timer: Optional[threading.Timer] = None
     created_at: float = field(default_factory=time.monotonic)
 
 
@@ -626,14 +620,13 @@ class PbxRouter:
 
         # ルーティングテーブル: 物理内線番号 -> [(pbx_name, line_id), ...]
         self._ext_map: Dict[str, List[Tuple[str, int]]] = {}
-        # 衝突警告済みのキー (再同期時のログスパム防止)
         self._last_conflict_signature: Tuple[Any, ...] = ()
 
         # アクティブ通話セッション管理
         self._call_seq = 0
         self._sessions: Dict[str, CallSession] = {}
 
-    # --- コールバック (受信スレッドから呼ばれるため非ブロッキングでキューへ積む) ---
+    # --- コールバック (受信スレッド / タイマーから非ブロッキングでキューへ積む) ---
 
     def _enqueue_event(self, pbx_name: str, ev: Dict[str, Any]) -> None:
         self._event_q.put(("event", pbx_name, ev))
@@ -644,11 +637,18 @@ class PbxRouter:
     def _enqueue_disconnected(self, pbx_name: str) -> None:
         self._event_q.put(("disconnected", pbx_name, None))
 
+    def _enqueue_tcid_delay_done(self, session_id: str) -> None:
+        self._event_q.put(("tcid_delay_done", "", session_id))
+
     # --- 起動・終了 ---
 
     def run(self) -> None:
         log("=== PBX Router 起動 ===")
-        log(f"対象 PBX: {', '.join(self._clients.keys())} / UDP ポート範囲: {UDP_PORT_MIN}..{UDP_PORT_MAX}")
+        log(
+            f"対象 PBX: {', '.join(self._clients.keys())} / "
+            f"UDP ポート範囲: {UDP_PORT_MIN}..{UDP_PORT_MAX} / "
+            f"TCID: {'ON' if TCID else 'OFF'} (delay={TCIDDELAY}s)"
+        )
 
         self._relay.start()
         for client in self._clients.values():
@@ -673,6 +673,8 @@ class PbxRouter:
                     self._handle_pbx_connected(pbx_name)
                 elif kind == "disconnected":
                     self._handle_pbx_disconnected(pbx_name)
+                elif kind == "tcid_delay_done":
+                    self._on_tcid_delay_done(payload)
                 elif kind == "event":
                     self._handle_pbx_event(pbx_name, payload)
         finally:
@@ -701,7 +703,6 @@ class PbxRouter:
         client.physical_lines.clear()
         client.vext_reserved_ports.clear()
 
-        # 切断された PBX に関わるアクティブ通話をクリーンアップ
         for sess in list(self._sessions.values()):
             if sess.caller_pbx == pbx_name:
                 log(f"[CALL {sess.session_id}] 発信側 {pbx_name} 切断 -> 着信側を解放します")
@@ -722,7 +723,6 @@ class PbxRouter:
             self._rebuild_routing_table()
 
     def _sync_pbx_stat(self, pbx_name: str, silent: bool = False) -> bool:
-        """対象 PBX の stat を取得し、物理回線一覧と VEXT 予約ポートを更新する"""
         client = self._clients[pbx_name]
         try:
             resp = client.send_cmd("stat", wait_timeout=5.0)
@@ -770,7 +770,6 @@ class PbxRouter:
         return changed
 
     def _rebuild_routing_table(self) -> None:
-        """全 PBX の物理内線からルーティングテーブルを再構築し、番号衝突を警告する"""
         ext_map: Dict[str, List[Tuple[str, int]]] = {}
         for name, client in self._clients.items():
             if not client.is_connected:
@@ -780,7 +779,6 @@ class PbxRouter:
 
         self._ext_map = ext_map
 
-        # 番号衝突チェック (要件3)
         conflicts: List[Tuple[str, Tuple[Tuple[str, int], ...]]] = []
         for ext, owners in sorted(ext_map.items()):
             if len(owners) > 1:
@@ -794,7 +792,6 @@ class PbxRouter:
         self._last_conflict_signature = sig
 
     def _find_remote_target(self, caller_pbx: str, number: str) -> Optional[Tuple[str, int]]:
-        """発信元 PBX 以外の物理回線から宛先番号を検索する (実番号のみ対象)"""
         owners = self._ext_map.get(number)
         if not owners:
             return None
@@ -811,6 +808,8 @@ class PbxRouter:
             self._on_dial(pbx_name, ev)
         elif ename == "call_result":
             self._on_call_result(pbx_name, ev)
+        elif ename == "tcid_end":
+            self._on_tcid_end(pbx_name, ev)
         elif ename == "stream_open":
             self._on_stream_open(pbx_name, ev)
         elif ename == "stream_close":
@@ -823,7 +822,7 @@ class PbxRouter:
                 f"number='{ev.get('number')}' result={ev.get('result')}"
             )
 
-    # --- 1. 発信ルーティング (要件1, 2, 4, 5) ---
+    # --- 1. 発信ルーティング ---
 
     def _on_dial(self, caller_pbx: str, ev: Dict[str, Any]) -> None:
         target_type = ev.get("target_type")
@@ -833,7 +832,6 @@ class PbxRouter:
         caller_ext = str(ev.get("ext", ""))
         number = str(ev.get("number", "")).strip()
 
-        # 要件1・要件4: PBX 内の物理回線発信・VEXT (STREAM/DUPLEX含む) へのダイヤルは無視
         if target_type != "invalid" or not routing_wait or route_id is None:
             return
 
@@ -844,7 +842,6 @@ class PbxRouter:
 
         caller_client = self._clients[caller_pbx]
 
-        # 相手 PBX の物理回線から検索 (VEXT は _ext_map に含まれない)
         target = self._find_remote_target(caller_pbx, number)
         if target is None:
             log(f"[ROUTE] 宛先 '{number}' は他PBXの物理内線に存在しません -> reject (NO_ROUTE)")
@@ -863,13 +860,11 @@ class PbxRouter:
             )
             return
 
-        # Line 4 はハードウェア制約により DUPLEX 非対応
         if callee_lid not in (1, 2, 3):
             log(f"[ROUTE] 宛先 {callee_pbx} Line-{callee_lid}(Ext:{number}) は DUPLEX 非対応 (Line 1..3 のみ) -> BUSY")
             self._safe_send_cmd(caller_client, "hangup", line_id=caller_lid)
             return
 
-        # 1) UDP ポートを 2 つ自動採番 (各 PBX の VEXT 予約ポートを回避)
         port_a: Optional[int] = None
         sock_a: Optional[socket.socket] = None
         port_b: Optional[int] = None
@@ -889,7 +884,6 @@ class PbxRouter:
         duplex_a = format_duplex_spec(port_a, caller_client.local_ip, port_a)
         duplex_b = format_duplex_spec(port_b, callee_client.local_ip, port_b)
 
-        # 2) 先に着信側 PBX へ originate (DUPLEX) を送信し、鳴動開始できるか確認
         log(f"[ROUTE] 着信側 {callee_pbx} Ext:{number} へ originate ({duplex_b})")
         orig_resp = self._safe_send_cmd(
             callee_client,
@@ -901,13 +895,11 @@ class PbxRouter:
             log(f"[ROUTE] 着信側 {callee_pbx} Ext:{number} 呼出失敗 ({msg}) -> 発信側を BUSY へ")
             self._ports.release(port_a, sock_a)
             self._ports.release(port_b, sock_b)
-            # 要件5: 呼が成立しない場合は発信側を BUSY に戻し PBX 側でビジートーンを鳴らす
             self._safe_send_cmd(caller_client, "hangup", line_id=caller_lid)
             return
 
         call_id = str(orig_resp.get("call_id", ""))
 
-        # 3) 発信側 PBX へ dial_route (action="duplex") を送信
         log(f"[ROUTE] 発信側 {caller_pbx} Line-{caller_lid}(Ext:{caller_ext}) へ dial_route ({duplex_a})")
         route_resp = self._safe_send_cmd(
             caller_client,
@@ -925,7 +917,6 @@ class PbxRouter:
             self._ports.release(port_b, sock_b)
             return
 
-        # 4) セッション登録 & UDP リレー登録 (応答までは active=False で待機)
         self._call_seq += 1
         sess_id = f"C{self._call_seq:04d}"
         sess = CallSession(
@@ -957,7 +948,7 @@ class PbxRouter:
             )
         )
 
-        # 5) 要件5: DUPLEX 発信中は PBX 側で RBT が鳴らないためルータから RBT 鳴動指示
+        # DUPLEX 発信中は PBX 側で RBT が鳴らないためルータから RBT 鳴動指示
         tresp = self._safe_send_cmd(
             caller_client, "tone", line_id=caller_lid, tone="rbt", duration_ms=0
         )
@@ -968,7 +959,7 @@ class PbxRouter:
             f"{callee_pbx}:{number}(UDP:{port_b}) [call_id={call_id}]"
         )
 
-    # --- 2. 着信結果処理 (応答 / 無応答 / キャンセル / 失敗) ---
+    # --- 2. 着信結果処理 & TCID 制御 ---
 
     def _on_call_result(self, pbx_name: str, ev: Dict[str, Any]) -> None:
         call_id = str(ev.get("call_id", ""))
@@ -981,27 +972,94 @@ class PbxRouter:
         log(f"[CALL {sess.session_id}] 着信結果 ({pbx_name}, call_id={call_id}): {result}")
 
         if result == "answered":
-            # 着信側が応答 -> 発信側の RBT を停止し、UDP リレーを開始
-            sess.state = "CONNECTED"
-            if sess.rbt_playing:
-                caller_client = self._clients[sess.caller_pbx]
-                self._safe_send_cmd(
-                    caller_client, "tone", line_id=sess.caller_line_id, tone="stop"
-                )
-                sess.rbt_playing = False
-            self._relay.set_active(sess.session_id, True)
-            log(
-                f"[CALL {sess.session_id}] 通話開始: "
-                f"{sess.caller_pbx}:{sess.caller_ext} <-> {sess.callee_pbx}:{sess.callee_ext}"
-            )
+            if TCID:
+                if sess.caller_ext.isdigit() and 1 <= len(sess.caller_ext) <= 12:
+                    delay = max(0.0, float(TCIDDELAY))
+                    if delay > 0.0:
+                        sess.state = "TCID_DELAY"
+                        log(f"[CALL {sess.session_id}] TCID 待機開始 ({delay}s後に '{sess.caller_ext}' を読み上げ)")
+                        timer = threading.Timer(delay, self._enqueue_tcid_delay_done, args=(sess.session_id,))
+                        timer.daemon = True
+                        sess.tcid_timer = timer
+                        timer.start()
+                        return
+                    else:
+                        self._start_tcid_playback(sess)
+                        return
+                else:
+                    log(
+                        f"[CALL {sess.session_id}] WARN: 発信者番号 '{sess.caller_ext}' は "
+                        "TCID 対象外 (数字1〜12桁以外) -> スキップして通話開始"
+                    )
+            self._connect_call(sess)
         else:
-            # no_answer / cancelled / failed -> 発信側を hangup して PBX 側で BUSY トーンを鳴らす
             self._teardown_session(
                 sess,
                 hangup_caller=True,
                 hangup_callee=False,
                 reason=f"callee_{result}",
             )
+
+    def _on_tcid_delay_done(self, session_id: str) -> None:
+        sess = self._sessions.get(session_id)
+        if sess is None or sess.state != "TCID_DELAY":
+            return
+        sess.tcid_timer = None
+        self._start_tcid_playback(sess)
+
+    def _start_tcid_playback(self, sess: CallSession) -> None:
+        callee_client = self._clients[sess.callee_pbx]
+        if not callee_client.is_connected:
+            self._teardown_session(sess, hangup_caller=True, hangup_callee=False, reason="callee_pbx_disconnected")
+            return
+
+        log(f"[CALL {sess.session_id}] TCID 再生指示: {sess.callee_pbx} Line-{sess.callee_line_id} digits='{sess.caller_ext}'")
+        resp = self._safe_send_cmd(
+            callee_client, "tcid", line_id=sess.callee_line_id, digits=sess.caller_ext
+        )
+        if not resp or not resp.get("ok"):
+            msg = resp.get("msg") if resp else "command failed"
+            log(f"[CALL {sess.session_id}] WARN: TCID 開始失敗 ({msg}) -> 通話開始へフォールバック")
+            self._connect_call(sess)
+            return
+
+        sess.state = "TCID_PLAYING"
+
+    def _on_tcid_end(self, pbx_name: str, ev: Dict[str, Any]) -> None:
+        lid = ev.get("line_id")
+        reason = ev.get("reason")
+        if lid is None:
+            return
+
+        sess = self._find_session_by_callee_line(pbx_name, int(lid))
+        if sess is None or sess.state != "TCID_PLAYING":
+            return
+
+        log(f"[CALL {sess.session_id}] TCID 終了 ({pbx_name} Line-{lid}): reason={reason}")
+        if reason == "completed":
+            self._connect_call(sess)
+        else:
+            # cancelled / stopped / replaced 等
+            # オンフックによる中断なら stream_close / line_state 側でも teardown される
+            log(f"[CALL {sess.session_id}] TCID が通常完了以外 ({reason}) で終了したため通話開始へ移行します")
+            self._connect_call(sess)
+
+    def _connect_call(self, sess: CallSession) -> None:
+        """発信側の RBT を停止し、UDP リレーを有効化して通話を開始する"""
+        if sess.session_id not in self._sessions or sess.state == "CONNECTED":
+            return
+        sess.state = "CONNECTED"
+        if sess.rbt_playing:
+            caller_client = self._clients[sess.caller_pbx]
+            self._safe_send_cmd(
+                caller_client, "tone", line_id=sess.caller_line_id, tone="stop"
+            )
+            sess.rbt_playing = False
+        self._relay.set_active(sess.session_id, True)
+        log(
+            f"[CALL {sess.session_id}] 通話開始: "
+            f"{sess.caller_pbx}:{sess.caller_ext} <-> {sess.callee_pbx}:{sess.callee_ext}"
+        )
 
     # --- 3. ストリーム・回線状態イベントによる切断検知 ---
 
@@ -1038,7 +1096,7 @@ class PbxRouter:
                     self._teardown_session(sess, hangup_caller=False, hangup_callee=True, reason=f"caller_{state}")
                     return
             elif pbx_name == sess.callee_pbx and lid == sess.callee_line_id:
-                if sess.state == "CONNECTED" and state != "PLAYING":
+                if sess.state in ("TCID_DELAY", "TCID_PLAYING", "CONNECTED") and state != "PLAYING":
                     log(f"[CALL {sess.session_id}] 着信側 {pbx_name}:{sess.callee_ext} 状態遷移 -> {state}")
                     self._teardown_session(sess, hangup_caller=True, hangup_callee=False, reason=f"callee_{state}")
                     return
@@ -1050,6 +1108,12 @@ class PbxRouter:
             return None
         for sess in self._sessions.values():
             if sess.callee_pbx == pbx_name and sess.call_id == call_id:
+                return sess
+        return None
+
+    def _find_session_by_callee_line(self, pbx_name: str, line_id: int) -> Optional[CallSession]:
+        for sess in self._sessions.values():
+            if sess.callee_pbx == pbx_name and sess.callee_line_id == line_id:
                 return sess
         return None
 
@@ -1074,6 +1138,10 @@ class PbxRouter:
             return
         self._sessions.pop(sess.session_id, None)
         sess.state = "CLOSED"
+
+        if sess.tcid_timer is not None:
+            sess.tcid_timer.cancel()
+            sess.tcid_timer = None
 
         pair = self._relay.remove_pair(sess.session_id)
         stats_str = ""
